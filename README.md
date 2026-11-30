@@ -1,6 +1,27 @@
 # opicjam
 
-Claude 음성 세션으로 하는 오픽 말하기 연습을 보조하는 개인용 Android 탭 복습 앱.
+Claude 음성 세션으로 하는 오픽 말하기 연습을 보조하는 개인용 탭 복습 앱.
 
-- 요구사항: [docs/requirements.md](docs/requirements.md)
-- 상태: 요구사항 초안만 있음. 앱 코드는 아직 없음.
+- 앱: https://claude.ai/artifact/L42R5DsKd7x2kwn2rtbJ6h (본인만 열 수 있는 claude.ai 아티팩트)
+- 요구사항: [docs/requirements.md](docs/requirements.md) — 13장이 현재 구조
+- 오픽 프로젝트에 넣을 지침: [docs/project-instructions.md](docs/project-instructions.md)
+
+## 구조
+
+```
+오픽 프로젝트의 Claude ──(세션 JSON 쓰기)──▶ 아티팩트 저장소 ◀── 앱 페이지 (폰에서 열기)
+```
+
+앱은 한 장짜리 웹페이지이고, 데이터는 그 페이지에 딸린 저장소에 있다. 서버·APK·가져오기 단계가 없다.
+
+## 개발
+
+```bash
+node --test web/test/core.test.mjs   # 핵심 로직 테스트
+node web/build.mjs                   # web/src → web/dist/opicjam.html
+node web/test/preview.mjs            # 가짜 저장소 + 샘플 세션으로 폰 크기 화면 확인 (web/dist/shots)
+```
+
+- `web/src/core.js` — 세션 JSON 병합, 카드 생성, 간격 복습, 실수 순위, 세션 구성 (순수 함수)
+- `web/src/app.js` — 화면과 저장소 연결
+- 게시: `web/dist/opicjam.html` 을 위 아티팩트 주소로 다시 게시한다. 선언하는 기능은 `db`, `tts`, `user`.

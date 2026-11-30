@@ -1,0 +1,127 @@
+{
+  "schema_version": 1,
+  "session": { "no": 35, "date": "2026-11-28", "topics": ["bank", "cafe"], "next_start": "gym 루틴 말해 보기" },
+  "sentences": [
+    {
+      "id": "bank-desc-01",
+      "ko": "저는 한 달에 한 번은 은행에 가기로 했어요.",
+      "en": "I made a rule to go to the bank once a month.",
+      "topic": "bank",
+      "combo_type": "description",
+      "chunks": [ { "text": "made a rule to", "reusable": true }, { "text": "once a month" } ],
+      "order_split": ["I made a rule to", "go to the bank", "once a month."],
+      "note": "rule 앞에 a"
+    },
+    {
+      "id": "bank-routine-01",
+      "ko": "보통 점심시간에 잠깐 들러요.",
+      "en": "I usually stop by during my lunch break.",
+      "topic": "bank",
+      "combo_type": "routine",
+      "chunks": [ { "text": "stop by", "reusable": true }, { "text": "during my lunch break" } ]
+    },
+    {
+      "id": "bank-exp-01",
+      "ko": "한번은 우산이 없어서 흠뻑 젖은 채로 들어갔어요.",
+      "en": "One time I walked in soaking wet because I didn't have an umbrella.",
+      "topic": "bank",
+      "combo_type": "experience",
+      "chunks": [ { "text": "soaking wet" }, { "text": "One time" , "reusable": true } ],
+      "mistake_ids": ["article.an_umbrella"]
+    },
+    {
+      "id": "cafe-desc-01",
+      "ko": "집 근처에 조용한 카페가 하나 있어요.",
+      "en": "There is a quiet cafe near my place.",
+      "topic": "cafe",
+      "combo_type": "description",
+      "chunks": [ { "text": "near my place", "reusable": true } ]
+    },
+    {
+      "id": "cafe-comp-01",
+      "ko": "예전에 비하면 요즘 카페는 훨씬 넓어요.",
+      "en": "Compared to the past, cafes these days are much more spacious.",
+      "topic": "cafe",
+      "combo_type": "comparison",
+      "chunks": [ { "text": "Compared to the past", "reusable": true }, { "text": "much more spacious" } ],
+      "order_split": ["Compared to the past,", "cafes these days", "are much more spacious."]
+    },
+    {
+      "id": "cafe-routine-01",
+      "ko": "머리를 식히기에 좋은 방법이에요.",
+      "en": "It's a great way to clear my head.",
+      "topic": "cafe",
+      "combo_type": "routine",
+      "chunks": [ { "text": "It's a great way to", "reusable": true }, { "text": "clear my head" } ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "article.an_umbrella",
+      "category": "article",
+      "rank": "1",
+      "wrong": "I didn't have umbrella.",
+      "right": "I didn't have an umbrella.",
+      "cloze": { "text": "I didn't have ___ umbrella.", "answer": "an", "options": ["a", "an", "the", "(없음)"] },
+      "note": "셀 수 있는 것 하나 → a/an",
+      "seen_sessions": [12, 35]
+    },
+    {
+      "id": "tense.went_yesterday",
+      "category": "tense",
+      "rank": "2",
+      "wrong": "I go to the bank yesterday.",
+      "right": "I went to the bank yesterday.",
+      "error_token": "go",
+      "note": "yesterday → went",
+      "seen_sessions": [35]
+    },
+    {
+      "id": "preposition.on_weekends",
+      "category": "preposition",
+      "rank": "3",
+      "wrong": "I go there in weekends.",
+      "right": "I go there on weekends.",
+      "error_token": "in",
+      "cloze": { "text": "I go there ___ weekends.", "answer": "on", "options": ["in", "on", "at"] },
+      "seen_sessions": [20]
+    },
+    {
+      "id": "pronunciation.schedule",
+      "category": "pronunciation",
+      "rank": "watch",
+      "wrong": "schedule (스케줄)",
+      "right": "schedule (스케쥴 /ˈskedʒuːl/)",
+      "note": "첫 음절 강세"
+    }
+  ],
+  "new_theme": {
+    "topic": "gym",
+    "title_ko": "헬스·운동",
+    "combo_type": "routine",
+    "new_word_count": 6,
+    "expressions": [
+      { "id": "gym-ex-01", "chunk": "work out", "ko": "운동하다", "example_en": "I usually work out after work.", "example_ko": "보통 퇴근하고 운동해요." },
+      { "id": "gym-ex-02", "chunk": "stay in shape", "ko": "몸매를 유지하다", "example_en": "I try to stay in shape.", "example_ko": "몸매를 유지하려고 해요." }
+    ],
+    "sentences": [
+      {
+        "id": "gym-routine-01",
+        "ko": "저는 보통 퇴근하고 운동해요.",
+        "en": "I usually work out after work.",
+        "topic": "gym",
+        "combo_type": "routine",
+        "chunks": [ { "text": "work out" }, { "text": "after work", "reusable": true } ]
+      },
+      {
+        "id": "gym-routine-02",
+        "ko": "몸매를 유지하기에 좋은 방법이에요.",
+        "en": "It's a great way to stay in shape.",
+        "topic": "gym",
+        "combo_type": "routine",
+        "chunks": [ { "text": "It's a great way to", "reusable": true }, { "text": "stay in shape" } ]
+      }
+    ]
+  },
+  "coverage": [ { "topic": "cafe", "combo_type": "comparison", "status": "done" } ]
+}
