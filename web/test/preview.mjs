@@ -1,20 +1,28 @@
 // 스크린샷 모듈: 가짜 저장소에 샘플 세션을 넣고 폰 크기 브라우저로 앱을 실제로 풀면서 화면마다 찍는다.
-//   node web/build.mjs && node web/test/preview.mjs [스크린샷 폴더]
+//   node web/build.mjs && node web/test/preview.mjs [스크린샷 폴더] [세션 문서 폴더]
+// 세션 문서 폴더(저장소 sessions 컬렉션을 내려받은 JSON들)를 주면 샘플 대신 실제 데이터로 앞부분만 풀어 본다.
 // 결과: 화면별 PNG와, 전부를 번호·설명과 함께 한 장에 모은 sheet.png (사용자에게 보여 주는 용도).
 import { createRequire } from 'node:module';
-import { readFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
 const Core = require('../src/core.js');
-const outDir = (process.argv[2] || fileURLToPath(new URL('../dist/shots/', import.meta.url))).replace(/\/$/, '');
+const outDir = resolve(process.argv[2] || fileURLToPath(new URL('../dist/shots/', import.meta.url)));
 mkdirSync(outDir, { recursive: true });
+import { readdirSync } from 'node:fs';
 const sample = JSON.parse(readFileSync(new URL('./sample-session.json', import.meta.url), 'utf8'));
+const realDir = process.argv[3] || null;
+const sessionDocs = realDir
+  ? readdirSync(realDir).filter((f) => f.endsWith('.json')).map((f) => ({ id: f.replace(/\.json$/, ''), data: JSON.parse(readFileSync(`${realDir}/${f}`, 'utf8')) }))
+  : [{ id: 's035', data: sample }];
+const sessionSeed = Object.fromEntries(sessionDocs.map((d) => [`sessions/${d.id}`, d.data]));
 const pageUrl = new URL('../dist/preview.html', import.meta.url).href;
 
 // 정답을 알아야 '맞히는 흐름'과 '틀리는 흐름'을 둘 다 찍을 수 있다.
-const sampleCards = Core.buildCards(Core.buildLibrary([{ id: 's035', data: sample }]));
+const sampleCards = Core.buildCards(Core.buildLibrary(sessionDocs));
 const squash = (t) => t.replace(/_+/g, ' ').replace(/\s+/g, ' ').trim();
 const buildByKo = new Map(sampleCards.filter((c) => c.type === 'build').map((c) => [c.payload.ko, c]));
 const rightSentences = new Set(sampleCards.filter((c) => c.type === 'pick_correct').map((c) => c.payload.right));
@@ -162,18 +170,33 @@ async function playUntil(page, stop, slipEvery, limit = 600) {
   throw new Error(`화면이 ${stop.join('/')}에 도달하지 못했습니다 (카드 ${cardNo}장째)\n${tail}\n${errors.join('\n')}`);
 }
 
+let page;
+let dump = {};
+let widest = 0;
+let dayOneStat = '';
+if (realDir) {
+  // 실제 데이터: 앞의 30장만 풀고 탭들을 찍는다.
+  page = await open('light', sessionSeed);
+  await page.waitForSelector('.study .card');
+  await shot(page, 'first');
+  while (cardNo < 30) await stepOnce(page, 5);
+  for (const [tab, key] of [['골라서', 'pickTab'], ['문장', 'sentences'], ['실수', 'mistakes']]) {
+    await page.getByRole('button', { name: tab, exact: true }).click();
+    await shot(page, key);
+  }
+} else {
 // 1) 빈 저장소
-let page = await open('light', {});
+page = await open('light', {});
 await page.waitForSelector('.empty');
 await shot(page, 'empty');
 
 // 2) 첫날: 전부 처음 보는 카드. 다 풀면 멈춘다.
-page = await open('light', { 'sessions/s035': sample });
+page = await open('light', sessionSeed);
 await page.waitForSelector('.study .card');
 await shot(page, 'first');
 await playUntil(page, ['finished'], 4);
 await shot(page, 'finished');
-const dayOneStat = await page.locator('.stream-stat').innerText();
+dayOneStat = await page.locator('.stream-stat').innerText();
 
 // 3) 주제 말하기
 await page.locator('.rows .row-btn').first().click();
@@ -199,8 +222,8 @@ await page.getByRole('button', { name: '문장', exact: true }).click();
 await shot(page, 'sentences');
 await page.getByRole('button', { name: '실수', exact: true }).click();
 await shot(page, 'mistakes');
-const dump = await page.evaluate(() => window.__dump());
-const widest = await page.evaluate(() => document.documentElement.scrollWidth);
+dump = await page.evaluate(() => window.__dump());
+widest = await page.evaluate(() => document.documentElement.scrollWidth);
 
 // 4) 다음 날: 어제 푼 카드가 복습으로 돌아온다. 두 장은 아직 안 본 카드로 남겨 둔다.
 const nextDay = JSON.parse(JSON.stringify(dump));
@@ -221,19 +244,21 @@ await shot(page, 'marker');
 page = await open('dark', nextDay);
 await page.waitForSelector('.study .card');
 await shot(page, 'dark');
+}
 
 // 전부를 한 장에 모은다
 {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 });
   const sheet = await ctx.newPage();
   const cells = taken.map((t, i) => `<figure><img src="${t.file}"><figcaption><b>${i + 1}</b> ${t.caption}</figcaption></figure>`).join('');
-  await sheet.goto(`file://${outDir}/`).catch(() => {});
-  await sheet.setContent(`<base href="file://${outDir}/"><style>
+  // 그림 파일을 읽으려면 file:// 페이지여야 해서, 모음 페이지를 파일로 쓰고 연다.
+  writeFileSync(`${outDir}/sheet.html`, `<!doctype html><meta charset="utf8"><style>
     body{margin:0;padding:24px;background:#e9edf2;font:15px/1.4 system-ui,sans-serif;color:#151d2a}
     main{display:grid;grid-template-columns:repeat(5,1fr);gap:20px}
     figure{margin:0} img{width:100%;display:block;border-radius:14px;box-shadow:0 1px 4px rgba(0,0,0,.18)}
     figcaption{margin-top:8px} b{display:inline-block;min-width:1.5em;height:1.5em;line-height:1.5em;text-align:center;border-radius:50%;background:#151d2a;color:#fff;font-size:12px;margin-right:4px}
-  </style><main>${cells}</main>`, { waitUntil: 'load' });
+  </style><main>${cells}</main>`);
+  await sheet.goto(`file://${outDir}/sheet.html`, { waitUntil: 'load' });
   await sheet.screenshot({ path: `${outDir}/sheet.png`, fullPage: true });
 }
 
@@ -242,7 +267,7 @@ const day = Object.entries(dump).find(([k]) => k.startsWith('days/'));
 console.log(JSON.stringify({
   sheet: `${outDir}/sheet.png`,
   shots: taken.map((t, i) => `${i + 1} ${t.caption}`),
-  missing: Object.keys(CAPTIONS).filter((k) => !seen.has(k)),
+  missing: realDir ? [] : Object.keys(CAPTIONS).filter((k) => !seen.has(k)),
   cardsAnswered: cardNo, dayOneStat, scrollWidth: widest,
   docs: Object.keys(dump), day: day && day[1],
   ranks: Object.fromEntries(Object.entries(dump).filter(([k, v]) => v.ranks).map(([k, v]) => [k, v.ranks])),
