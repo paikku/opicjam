@@ -22,8 +22,8 @@ test('세션 JSON을 읽어 문장·실수·새 테마로 나눈다', () => {
 });
 
 test('같은 문서를 두 번 읽어도 결과가 같다 (멱등)', () => {
-  const once = C.buildCards(C.buildLibrary(docs()), { grammar: { article: true, preposition: true } });
-  const twice = C.buildCards(C.buildLibrary([...docs(), { id: 's035-copy', data: structuredClone(sample) }]), { grammar: { article: true, preposition: true } });
+  const once = C.buildCards(C.buildLibrary(docs()));
+  const twice = C.buildCards(C.buildLibrary([...docs(), { id: 's035-copy', data: structuredClone(sample) }]));
   assert.deepEqual(twice.map((c) => c.id).sort(), once.map((c) => c.id).sort());
 });
 
@@ -59,25 +59,16 @@ test('뒤 회차가 같은 id를 덮어쓰고, replaces는 예전 문장을 보�
   assert.ok(ids.includes('bank-desc-02#build'));
 });
 
-test('문장과 실수에서 카드를 만든다', () => {
+test('문장은 조립 카드 한 장, 실수는 유형별 카드가 된다', () => {
   const lib = C.buildLibrary(docs());
-  const cards = byId(C.buildCards(lib, { grammar: { article: true, preposition: true } }));
-
-  const cloze = cards.get('bank-desc-01#cloze0');
-  assert.equal(cloze.payload.text, 'I ___ go to the bank once a month.');
-  assert.equal(cloze.payload.answer, 'made a rule to');
-  assert.equal(cloze.reusable, true);
-  assert.ok(cloze.payload.options.length >= 2 && cloze.payload.options.length <= 4);
-  assert.equal(new Set(cloze.payload.options.map((o) => o.toLowerCase())).size, cloze.payload.options.length);
-
-  const article = cards.get('bank-exp-01#article');
-  assert.equal(article.payload.answer, 'an', '실수 장부에 있는 an umbrella 자리를 먼저 비운다');
-  assert.match(article.payload.text, /have ___ umbrella/);
-  assert.ok(!cards.has('bank-routine-01#prep'), 'stop by 같은 구동사는 전치사 빈칸으로 만들지 않는다');
+  const cards = byId(C.buildCards(lib));
 
   assert.equal(cards.get('gym-ex-01#intro').type, 'intro');
   assert.equal(cards.get('gym-routine-01#build').deck, 'new');
-  assert.ok(![...cards.values()].some((c) => c.type === 'recall' || c.type === 'order_chunks'));
+  assert.equal(cards.get('bank-desc-01#build').deck, 'mine');
+  const sentenceCards = [...cards.values()].filter((c) => c.sentenceId);
+  assert.equal(sentenceCards.length, lib.sentences.size, '문장마다 카드는 한 장');
+  assert.ok(sentenceCards.every((c) => c.type === 'build'), '한두 칸만 뚫는 문장 카드는 없다');
 
   assert.ok(cards.has('article.an_umbrella#pick'));
   assert.ok(cards.has('article.an_umbrella#cloze'));
@@ -88,32 +79,43 @@ test('문장과 실수에서 카드를 만든다', () => {
   for (const c of cards.values()) assert.match(c.key, /^[A-Za-z0-9_-]+$/);
 });
 
-test('조립 카드: 문장을 덩어리로 자르고, 단계마다 함정 보기를 붙인다', () => {
+test('조립 카드: 문장 전체를 덩어리로 자르고, 단계마다 함정 보기를 붙인다', () => {
   const lib = C.buildLibrary(docs());
   const cards = byId(C.buildCards(lib));
   for (const s of lib.sentences.values()) {
     const card = cards.get(`${s.id}#build`);
     assert.ok(card, `${s.id} 조립 카드`);
     assert.equal(card.payload.steps.map((x) => x.answer).join(' '), s.en, '덩어리를 이으면 원문');
+    assert.ok(card.payload.steps.length >= 2, '빈칸은 둘 이상');
     for (const step of card.payload.steps) {
-      assert.ok(step.options.length >= 1 && step.options.length <= 2);
+      assert.ok(step.options.length >= 1 && step.options.length <= 3);
+      assert.equal(step.given, undefined, '미리 채워 주는 칸은 없다');
       const all = [step.answer, ...step.options.map((o) => o.text)].map((x) => x.toLowerCase());
       assert.equal(new Set(all).size, all.length, '보기가 겹치지 않는다');
     }
-    assert.ok(card.payload.steps.some((x) => !x.given), '직접 고를 단계가 남아 있다');
   }
 
-  const bank = cards.get('bank-desc-01#build').payload.steps;
-  assert.deepEqual(bank.map((x) => x.answer), ['I made a rule to', 'go to the bank', 'once a month.'], 'order_split을 그대로 쓴다');
-  assert.ok(bank[1].options.some((o) => o.text === 'go to bank' && o.tag === 'article'), '관사를 뺀 함정');
-  assert.ok(bank[2].options.every((o) => o.text.endsWith('.')), '마지막 덩어리 보기는 모두 마침표로 끝난다');
+  const bank = cards.get('bank-desc-01#build').payload;
+  assert.deepEqual(bank.steps.map((x) => x.answer), ['I made', 'a rule to', 'go to the bank', 'once a month.'], 'order_split 경계를 지키되 긴 조각은 더 나눈다');
+  assert.ok(bank.steps[1].options.some((o) => o.text === 'rule to' && o.tag === 'article'), '관사를 뺀 함정');
+  assert.ok(bank.steps[2].options.some((o) => o.text === 'go to bank' && o.tag === 'article'));
+  assert.ok(bank.steps[3].options.every((o) => o.text.endsWith('.')), '마지막 덩어리 보기는 모두 마침표로 끝난다');
+  assert.deepEqual(bank.traps, ['article']);
 
-  const auto = cards.get('bank-exp-01#build').payload.steps.map((x) => x.answer);
-  assert.ok(auto.includes('soaking wet') && auto.includes('One time'), 'chunks가 덩어리 경계가 된다');
-  assert.ok(cards.get('bank-exp-01#build').payload.steps.at(-1).options.some((o) => o.text === 'have a umbrella.'), 'a/an을 바꾼 함정');
+  const exp = cards.get('bank-exp-01#build').payload.steps;
+  assert.ok(exp.some((x) => x.answer === 'soaking wet') && exp[0].answer === 'One time', 'chunks가 덩어리 경계가 된다');
+  assert.ok(exp.at(-1).options.some((o) => o.text === 'a umbrella.'), 'a/an을 바꾼 함정');
 
   const comma = cards.get('cafe-comp-01#build').payload.steps[0];
   assert.ok(comma.options.every((o) => o.text.endsWith(',')), '쉼표도 보기마다 맞춘다');
+});
+
+test('덩어리 자르기: 구가 시작되는 자리와 쉼표 뒤에서 끊는다', () => {
+  const seg = (en) => C.segmentSentence({ en, chunks: [], orderSplit: null });
+  assert.deepEqual(seg('I made a rule to go to the bank once a month.'), ['I made', 'a rule', 'to go', 'to the bank', 'once a month.']);
+  assert.deepEqual(seg('I usually take my kids to the lake near my place after work.'), ['I usually take', 'my kids', 'to the lake', 'near my place', 'after work.']);
+  assert.deepEqual(seg('Compared to the past, cafes these days are much more spacious.')[0], 'Compared to the past,');
+  assert.deepEqual(seg('I like it.'), ['I like', 'it.']);
 });
 
 test('함정 변형: 뜻이 모호해지는 변형은 만들지 않는다', () => {
@@ -125,13 +127,8 @@ test('함정 변형: 뜻이 모호해지는 변형은 만들지 않는다', () =
   assert.deepEqual(texts('at the bank', ''), ['at bank'], '실수 장부에 없는 전치사는 바꾸지 않는다');
 });
 
-test('관사 실수가 1~2순위가 아니면 관사 빈칸 카드를 만들지 않는다', () => {
-  const cards = C.buildCards(C.buildLibrary(docs()));
-  assert.ok(!cards.some((c) => c.id.endsWith('#article')));
-});
-
 test('간격 복습: 정답은 한 단계 올리고 0→1→3→7→14→30일 뒤에 다시 나온다', () => {
-  const card = { type: 'build', deck: 'mine', reusable: false };
+  const card = { type: 'build', deck: 'mine' };
   let st;
   let day = '2026-12-01';
   const gaps = [];
@@ -147,7 +144,7 @@ test('간격 복습: 정답은 한 단계 올리고 0→1→3→7→14→30일 �
 });
 
 test('간격 복습: 헷갈림은 단계 유지·내일, 몰랐음은 1단계·내일', () => {
-  const card = { type: 'build', deck: 'mine', reusable: false };
+  const card = { type: 'build', deck: 'mine' };
   const st = { s: 3, d: '2026-12-01', c: 3, t: 3, l: '2026-11-24' };
   const unsure = C.applyAnswer(card, st, 'unsure', '2026-12-01', 'core').state;
   assert.deepEqual([unsure.s, unsure.d], [3, '2026-12-02']);
@@ -156,16 +153,8 @@ test('간격 복습: 헷갈림은 단계 유지·내일, 몰랐음은 1단계·�
   assert.deepEqual([unknown.state.w, unknown.state.lw], [1, '2026-12-01'], '틀린 횟수와 날짜를 남긴다');
 });
 
-test('돌려 쓰는 덩어리는 간격을 한 단계 짧게 쓴다', () => {
-  const st = { s: 2, d: '2026-12-01', c: 2, t: 2, l: '2026-11-28' };
-  const normal = C.applyAnswer({ type: 'cloze_choice', deck: 'mine', reusable: false }, st, 'correct', '2026-12-01', 'core').state;
-  const reusable = C.applyAnswer({ type: 'cloze_choice', deck: 'mine', reusable: true }, st, 'correct', '2026-12-01', 'core').state;
-  assert.equal(normal.d, '2026-12-08');
-  assert.equal(reusable.d, '2026-12-04');
-});
-
 test('자유 연습: 복습일 전의 카드는 맞혀도 그대로, 틀리면 반영된다', () => {
-  const card = { type: 'build', deck: 'mine', reusable: false };
+  const card = { type: 'build', deck: 'mine' };
   const st = { s: 3, d: '2026-12-10', c: 3, t: 3, l: '2026-12-03' };
   const right = C.applyAnswer(card, st, 'known', '2026-12-05', 'free');
   assert.equal(right.changed, false);
@@ -177,7 +166,7 @@ test('자유 연습: 복습일 전의 카드는 맞혀도 그대로, 틀리면 �
 });
 
 test('실수 카드는 서로 다른 날 세 번 연속 맞히면 졸업하고, 다시 틀리면 돌아온다', () => {
-  const card = { type: 'pick_correct', deck: 'mistake', reusable: false };
+  const card = { type: 'pick_correct', deck: 'mistake' };
   let st = C.applyAnswer(card, undefined, 'correct', '2026-12-01', 'core').state;
   st = C.applyAnswer(card, st, 'correct', '2026-12-01', 'core').state;
   assert.equal(st.c, 1, '같은 날 두 번은 한 번으로 센다');
@@ -191,7 +180,7 @@ test('실수 카드는 서로 다른 날 세 번 연속 맞히면 졸업하고, 
 });
 
 test('새 테마 카드는 네 번 맞히면 내 구문 덱으로 넘어간다', () => {
-  const card = { type: 'build', deck: 'new', reusable: false };
+  const card = { type: 'build', deck: 'new' };
   let st = C.applyAnswer(card, undefined, 'seen', '2026-12-01', 'core').state;
   assert.deepEqual([st.s, st.d], [0, '2026-12-02']);
   let day = st.d;
@@ -223,11 +212,10 @@ test('실수 순위: 세 학습일 조용하면 한 단계 내리고, 사흘 안
 
 function stream(overrides) {
   const lib = C.buildLibrary(docs());
-  const cards = C.buildCards(lib, { grammar: { article: true, preposition: true } });
+  const cards = C.buildCards(lib);
   const ctx = Object.assign({
     today: '2026-12-01', states: new Map(), n: 0, recent: [], reask: [], shown: new Map(), lastTopic: null,
     rankOf: (id) => lib.mistakes.get(id).rank,
-    categoryRank: (cat) => (cat === 'article' ? '1' : '3'),
     rand: () => 0,
   }, overrides);
   return { lib, cards, ctx };
@@ -244,7 +232,7 @@ test('끝없는 출제: 다섯 장마다 실수 2 · 내 구문 2 · 새 테마 
   assert.equal(C.pickNext(cards, Object.assign({}, ctx, { n: 3 })).card.id, 'gym-ex-01#intro', '새 테마는 표현 익히기부터');
   const first = C.pickNext(cards, ctx);
   assert.equal(first.reason, 'fresh');
-  assert.ok(first.card.category === 'article' || first.card.payload.grammar === 'article', '1순위 실수가 먼저');
+  assert.equal(first.card.category, 'article', '1순위 실수가 먼저');
 });
 
 test('끝없는 출제: 방금 틀린 카드는 몇 장 뒤에 다시 나온다', () => {
@@ -257,18 +245,18 @@ test('끝없는 출제: 방금 틀린 카드는 몇 장 뒤에 다시 나온다'
 
 test('끝없는 출제: 복습일이 된 카드가 새 카드보다 먼저다', () => {
   const { cards, ctx } = stream({ n: 1 });
-  ctx.states.set(C.keyOf('cafe-routine-01#cloze0'), { s: 2, d: '2026-11-30', c: 1, t: 2, l: '2026-11-27' });
+  ctx.states.set(C.keyOf('cafe-routine-01#build'), { s: 2, d: '2026-11-30', c: 1, t: 2, l: '2026-11-27' });
   const pick = C.pickNext(cards, ctx);
-  assert.deepEqual([pick.card.id, pick.reason], ['cafe-routine-01#cloze0', 'due']);
+  assert.deepEqual([pick.card.id, pick.reason], ['cafe-routine-01#build', 'due']);
 });
 
-test('끝없는 출제: 새 테마 문장은 조립 카드를 만나기 전에 다른 유형이 안 나온다', () => {
+test('끝없는 출제: 새 테마는 표현 익히기 다음에 문장이 들어온 순서대로 나온다', () => {
   const { cards, ctx } = stream({ n: 3 });
   for (const c of cards) if (c.type === 'intro') ctx.states.set(c.key, { s: 0, d: null, c: 0, t: 0, l: '2026-11-30', x: 1 });
   assert.equal(C.pickNext(cards, ctx).card.id, 'gym-routine-01#build');
   ctx.states.set(C.keyOf('gym-routine-01#build'), { s: 0, d: '2026-12-02', c: 0, t: 0, l: '2026-12-01' });
   ctx.recent = ['gym-routine-01'];
-  assert.equal(C.pickNext(cards, ctx).card.id, 'gym-routine-02#build', '둘째 문장도 조립부터');
+  assert.equal(C.pickNext(cards, ctx).card.id, 'gym-routine-02#build');
 });
 
 test('끝없는 출제: 낼 것이 다 떨어져도 약한 카드부터 미리 연습으로 계속 낸다', () => {
@@ -289,23 +277,23 @@ test('끝없는 출제: 낼 것이 다 떨어져도 약한 카드부터 미리 �
   }
   assert.equal(served.length, 40, '끝나지 않는다');
   for (let i = 1; i < served.length; i++) assert.notEqual(served[i].sourceId, served[i - 1].sourceId, '같은 문장이 연달아 나오지 않는다');
-  assert.ok(served.filter((c) => C.streamGroup(c, ctx.states.get(c.key)) === 'mistake').length >= 12, '실수 연습이 계속 섞인다');
+  assert.ok(served.filter((c) => c.deck === 'mistake').length >= 12, '실수 연습이 계속 섞인다');
 });
 
 test('끝없는 출제: 졸업한 실수는 안 나오고, 카드가 없으면 null', () => {
-  const { cards, ctx } = stream({ rankOf: () => 'graduated', categoryRank: () => 'graduated' });
+  const { cards, ctx } = stream({ rankOf: () => 'graduated' });
   for (let n = 0; n < 10; n++) assert.notEqual(C.pickNext(cards, Object.assign({}, ctx, { n })).card.deck, 'mistake');
   assert.equal(C.pickNext([], ctx), null);
 });
 
 test('자유 연습: 주제 통독은 답변 순서대로, 실수 사냥은 카테고리 카드만', () => {
-  const cards = C.buildCards(C.buildLibrary(docs()), { grammar: { article: true, preposition: true } });
+  const cards = C.buildCards(C.buildLibrary(docs()));
   assert.deepEqual(C.topicRun(cards, 'bank').map((c) => c.sentenceId), ['bank-desc-01', 'bank-routine-01', 'bank-exp-01']);
   assert.deepEqual(C.topicRun(cards, 'cafe').map((c) => c.sentenceId), ['cafe-desc-01', 'cafe-routine-01', 'cafe-comp-01']);
   const hunt = C.huntCards(cards, 'article');
   assert.ok(hunt.some((c) => c.id === 'article.an_umbrella#pick'));
-  assert.ok(hunt.some((c) => c.id === 'bank-exp-01#article'), '관사 사냥에는 내 문장의 관사 빈칸도 들어간다');
-  assert.ok(hunt.every((c) => c.category === 'article' || c.payload.grammar === 'article'));
+  assert.ok(hunt.some((c) => c.id === 'bank-exp-01#build'), '관사 사냥에는 관사 함정이 든 내 문장 조립도 들어간다');
+  assert.ok(!hunt.some((c) => c.id === 'bank-routine-01#build'), '관사가 없는 문장은 빠진다');
 });
 
 test('연속 학습일', () => {

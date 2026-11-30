@@ -6,8 +6,7 @@ const OpicCore = (() => {
   const RANKS = ['1', '2', '3', 'watch', 'graduated'];
   const COMBO_ORDER = ['self_intro', 'description', 'routine', 'experience', 'comparison', 'reason', 'roleplay', 'advanced'];
   const DAILY_GOAL = 12;
-  const ARTICLE_OPTIONS = ['a', 'an', 'the', '(없음)'];
-  const TYPE_ORDER = { intro: 0, build: 1, cloze_choice: 2, pick_correct: 1, find_error: 2 };
+  const TYPE_ORDER = { intro: 0, build: 1, pick_correct: 1, find_error: 2, cloze_choice: 3 };
 
   // ---------- 작은 도구 ----------
   const arr = (v) => (Array.isArray(v) ? v : []);
@@ -153,78 +152,68 @@ const OpicCore = (() => {
   }
 
   // ---------- 라이브러리 → 카드 ----------
-  function clozeFromChunk(en, chunk) {
-    const i = en.toLowerCase().indexOf(chunk.toLowerCase());
-    if (i < 0) return null;
-    return { text: `${en.slice(0, i)}___${en.slice(i + chunk.length)}`, answer: en.slice(i, i + chunk.length) };
-  }
+  const PREPS = ['in', 'on', 'at', 'for', 'with', 'from', 'by', 'about', 'to', 'of', 'into', 'during'];
+  // 이 단어 앞에서 덩어리를 끊을 수 있다 (구가 시작되는 자리).
+  const BREAK_BEFORE = PREPS.concat([
+    'a', 'an', 'the', 'my', 'our', 'their', 'because', 'and', 'but', 'so', 'when', 'while', 'if', 'that', 'after', 'before',
+    'near', 'around', 'every', 'once', 'twice', 'usually', 'always', 'sometimes', 'often', 'these', 'last', 'next',
+  ]);
+  const NO_BREAK_AFTER = PREPS.concat(['once', 'twice', 'such', 'quite', 'half', 'what', 'every', 'these', 'last', 'next', 'near', 'around']);
+  const ARTICLE_LIKE = ['a', 'an', 'the', 'my', 'our', 'their', 'his', 'her', 'your'];
 
-  const PREP_TARGETS = ['in', 'on', 'at', 'for', 'with', 'from', 'by', 'about'];
-  const PREP_ALL = PREP_TARGETS.concat(['to', 'of', 'into', 'during']);
-
-  // 내 문장에서 관사·전치사 자리 하나를 빈칸으로 만든다. 실수 장부에 같은 표현이 있으면 그 자리를 먼저 쓴다.
-  const DETERMINERS = ['a', 'an', 'the', 'my', 'your', 'his', 'her', 'our', 'their', 'this', 'that', 'these', 'those', 'some'];
-
-  function grammarCloze(en, words, preferredBigrams, needDeterminer) {
-    const re = new RegExp(`\\b(${words.join('|')})\\b(?=\\s+([A-Za-z']+))`, 'gi');
-    const hits = [];
-    let m;
-    while ((m = re.exec(en))) {
-      const bigram = `${m[1]} ${m[2]}`.toLowerCase();
-      if (needDeterminer && !preferredBigrams.has(bigram) && !DETERMINERS.includes(m[2].toLowerCase())) continue;
-      hits.push({ index: m.index, word: m[1], bigram });
-    }
-    if (!hits.length) return null;
-    const hit = hits.find((x) => preferredBigrams.has(x.bigram)) || hits[0];
-    return {
-      text: `${en.slice(0, hit.index)}___${en.slice(hit.index + hit.word.length)}`,
-      answer: hit.word.toLowerCase(),
-    };
-  }
-
-  function bigramsOf(mistakes, categories, words) {
-    const out = new Set();
-    for (const m of mistakes) {
-      if (!categories.includes(m.category)) continue;
-      const re = new RegExp(`\\b(${words.join('|')})\\s+([A-Za-z']+)`, 'gi');
-      let hit;
-      while ((hit = re.exec(m.right))) out.add(`${hit[1]} ${hit[2]}`.toLowerCase());
-    }
-    return out;
-  }
-
-  // ---------- 문장 조립 카드 ----------
-  // 문장을 앞에서부터 덩어리로 자른다. order_split이 있으면 그대로, 없으면 chunks를 기준으로 나눈다.
-  function segmentSentence(s) {
-    if (s.orderSplit) return s.orderSplit.slice();
-    const words = s.en.split(' ');
-    const lower = words.map(stripTok);
-    const owner = new Array(words.length).fill(-1);
-    s.chunks
-      .map((c, i) => ({ i, w: c.text.split(' ').map(stripTok) }))
-      .sort((a, b) => b.w.length - a.w.length)
-      .forEach(({ i, w }) => {
-        for (let at = 0; at + w.length <= words.length; at++) {
-          if (w.every((x, j) => lower[at + j] === x && owner[at + j] < 0)) {
-            for (let j = 0; j < w.length; j++) owner[at + j] = i;
-            break;
-          }
-        }
-      });
-
-    let segs = [];
-    for (let i = 0; i < words.length;) {
-      let j = i;
-      while (j < words.length && owner[j] === owner[i]) j++;
-      const run = words.slice(i, j);
-      if (owner[i] >= 0 || run.length <= 3) segs.push({ w: run, chunk: owner[i] >= 0 });
-      else {
-        const parts = Math.ceil(run.length / 3);
-        const size = Math.ceil(run.length / parts);
-        for (let k = 0; k < run.length; k += size) segs.push({ w: run.slice(k, k + size), chunk: false });
+  // 네 단어 이상인 조각을 구가 시작되는 자리에서 둘로 나눈다. 양쪽에 두 단어 이상 남을 때만.
+  function splitLong(words) {
+    if (words.length <= 3) return [words];
+    let best = -1;
+    let bestCost = 0;
+    for (let i = 2; i <= words.length - 2; i++) {
+      const t = stripTok(words[i]);
+      const afterComma = /,$/.test(words[i - 1]);
+      if (!afterComma) {
+        if (!BREAK_BEFORE.includes(t)) continue;
+        if (ARTICLE_LIKE.includes(t) && NO_BREAK_AFTER.includes(stripTok(words[i - 1]))) continue; // "to | the bank", "once | a month" 처럼 끊지 않는다
       }
-      i = j;
+      const cost = Math.abs(i - words.length / 2) - (afterComma ? 100 : 0); // 쉼표 뒤가 가장 좋은 자리
+      if (best < 0 || cost < bestCost) {
+        best = i;
+        bestCost = cost;
+      }
     }
+    if (best < 0) {
+      if (words.length < 6) return [words];
+      best = Math.ceil(words.length / 2); // 끊을 자리를 못 찾은 긴 조각은 가운데서 나눈다
+    }
+    return splitLong(words.slice(0, best)).concat(splitLong(words.slice(best)));
+  }
+
+  // 문장을 앞에서부터 덩어리로 자른다. order_split이나 chunks가 있으면 그 경계를 지키고, 긴 조각은 더 나눈다.
+  function segmentSentence(s) {
+    const words = s.en.split(' ');
+    let segs = [];
+    if (s.orderSplit) {
+      segs = s.orderSplit.map((part) => ({ w: part.split(' '), chunk: true }));
+    } else {
+      const lower = words.map(stripTok);
+      const owner = new Array(words.length).fill(-1);
+      s.chunks
+        .map((c, i) => ({ i, w: c.text.split(' ').map(stripTok) }))
+        .sort((x, y) => y.w.length - x.w.length)
+        .forEach(({ i, w }) => {
+          for (let at = 0; at + w.length <= words.length; at++) {
+            if (w.every((x, j) => lower[at + j] === x && owner[at + j] < 0)) {
+              for (let j = 0; j < w.length; j++) owner[at + j] = i;
+              break;
+            }
+          }
+        });
+      for (let i = 0; i < words.length;) {
+        let j = i;
+        while (j < words.length && owner[j] === owner[i]) j++;
+        segs.push({ w: words.slice(i, j), chunk: owner[i] >= 0 });
+        i = j;
+      }
+    }
+    segs = segs.flatMap((seg) => splitLong(seg.w).map((w) => ({ w, chunk: seg.chunk })));
     // 한 단어짜리 조각은 옆 덩어리에 붙인다.
     for (let i = 0; i < segs.length && segs.length > 1; i++) {
       if (segs[i].w.length > 1 || segs[i].chunk) continue;
@@ -233,7 +222,7 @@ const OpicCore = (() => {
       segs.splice(i, 1);
       i--;
     }
-    while (segs.length > 6) {
+    while (segs.length > 8) {
       let at = 0;
       for (let i = 1; i < segs.length - 1; i++) {
         if (segs[i].w.length + segs[i + 1].w.length < segs[at].w.length + segs[at + 1].w.length) at = i;
@@ -289,85 +278,73 @@ const OpicCore = (() => {
       const right = m.right.split(' ').map(stripTok);
       if (wrong.length !== right.length) continue;
       for (let i = 0; i + 1 < right.length; i++) {
-        if (wrong[i] !== right[i] && PREP_ALL.includes(wrong[i]) && PREP_ALL.includes(right[i])) traps.set(`${right[i]} ${right[i + 1]}`, wrong[i]);
+        if (wrong[i] !== right[i] && PREPS.includes(wrong[i]) && PREPS.includes(right[i])) traps.set(`${right[i]} ${right[i + 1]}`, wrong[i]);
       }
     }
     return traps;
   }
 
-  // opts.grammar: { article, preposition } — 그 실수가 1~2순위일 때만 내 문장마다 문법 빈칸 카드를 만든다 (4.2).
-  function buildCards(lib, opts) {
-    const grammar = (opts && opts.grammar) || {};
+  // 문장 하나 → 조립 카드 한 장. 실수 하나 → 둘 중 맞는 것 / 틀린 곳 탭하기 / 빈칸 고르기.
+  function buildCards(lib) {
     const cards = [];
     const live = [...lib.sentences.values()].filter((s) => !s.archived);
-
-    const pool = new Map();
-    for (const s of live) {
-      for (const c of s.chunks) {
-        const lc = c.text.toLowerCase();
-        if (!pool.has(lc)) pool.set(lc, { text: c.text, lc, topic: s.topic, words: c.text.split(' ').length });
-      }
-    }
-    const chunkPool = [...pool.values()];
-
-    const mistakes = [...lib.mistakes.values()];
-    const articleBigrams = bigramsOf(mistakes, ['article'], ['a', 'an', 'the']);
-    const prepBigrams = bigramsOf(mistakes, ['preposition'], PREP_TARGETS);
-    const prepTraps = prepTrapsOf(mistakes);
+    const prepTraps = prepTrapsOf([...lib.mistakes.values()]);
     const segsOf = new Map(live.map((x) => [x.id, segmentSentence(x)]));
     const segPool = [];
     for (const x of live) {
-      segsOf.get(x.id).forEach((text, at) => segPool.push({ text, lc: text.toLowerCase(), topic: x.topic, sentenceId: x.id, first: stripTok(text.split(' ')[0]), words: text.split(' ').length, at }));
-    }
-
-    // 조립 카드의 한 단계: 맞는 덩어리 + 오답 둘 (함정 변형 하나, 다른 덩어리 하나)
-    function buildSteps(x) {
-      const segs = segsOf.get(x.id);
-      return segs.map((answer, k) => {
-        const isLast = k === segs.length - 1;
-        const tail = (answer.match(/[.?!,]+$/) || [''])[0];
-        const shape = (t) => {
-          let v = t.replace(/[.?!,]+$/, '');
-          v = k === 0 ? capFirst(v) : lowFirst(v);
-          return v + tail;
-        };
-        const taken = new Set([answer.toLowerCase()]);
-        const picked = [];
-        const add = (text, tag) => {
-          const v = shape(text);
-          if (!v || taken.has(v.toLowerCase()) || picked.length >= 2) return;
-          taken.add(v.toLowerCase());
-          picked.push({ text: v, tag: tag || null });
-        };
-        const nextWord = isLast ? '' : segs[k + 1].split(' ')[0];
-        const traps = trapVariants(answer, nextWord, prepTraps)
-          .map((v) => ({ v, tie: hash(`${x.id}|${k}|${v.text}`) })).sort((a, b) => a.tie - b.tie);
-        if (traps.length) add(traps[0].v.text, traps[0].v.tag);
-
-        const answerFirst = stripTok(answer.split(' ')[0]);
-        const answerWords = answer.split(' ').length;
-        segPool
-          .filter((p) => p.lc !== answer.toLowerCase() && !(p.sentenceId === x.id && p.at < k))
-          .map((p) => ({
-            p,
-            score: (p.sentenceId === x.id ? 0 : p.first === answerFirst ? 1 : p.topic === x.topic ? 2 : 3) * 10 + Math.min(Math.abs(p.words - answerWords), 5),
-            tie: hash(`${x.id}|${k}|${p.lc}`),
-          }))
-          .sort((a, b) => a.score - b.score || a.tie - b.tie)
-          .slice(0, 6)
-          .forEach(({ p }) => add(p.text));
-        if (traps.length > 1) add(traps[1].v.text, traps[1].v.tag);
-        const given = k === 0 && segs.length >= 3 && !picked.some((o) => o.tag);
-        return { answer, options: picked, given };
-      }).filter((step) => step.options.length > 0 || segs.length === 1);
+      segsOf.get(x.id).forEach((text, at) => segPool.push({
+        text, lc: text.toLowerCase(), topic: x.topic, sentenceId: x.id,
+        first: stripTok(text.split(' ')[0]), words: text.split(' ').length, at,
+      }));
     }
 
     function push(source, suffix, type, deck, topic, bucket, payload, extra) {
       const id = `${source.id}#${suffix}`;
       cards.push(Object.assign({
         id, key: keyOf(id), type, deck, topic, bucket, payload,
-        sentenceId: null, mistakeId: null, reusable: false, order: source.order || 0,
+        sentenceId: null, mistakeId: null, order: source.order || 0,
       }, extra));
+    }
+
+    // 조립 카드의 한 단계: 맞는 덩어리 + 오답 최대 셋 (함정 변형과 다른 덩어리를 번갈아)
+    function buildSteps(x) {
+      const segs = segsOf.get(x.id);
+      return segs.map((answer, k) => {
+        const tail = (answer.match(/[.?!,]+$/) || [''])[0];
+        const shape = (t) => {
+          const v = t.replace(/[.?!,]+$/, '');
+          return (k === 0 ? capFirst(v) : lowFirst(v)) + tail;
+        };
+        const taken = new Set([answer.toLowerCase()]);
+        const picked = [];
+        const add = (text, tag) => {
+          const v = shape(text);
+          if (!v || taken.has(v.toLowerCase()) || picked.length >= 3) return;
+          taken.add(v.toLowerCase());
+          picked.push({ text: v, tag: tag || null });
+        };
+        const nextWord = k === segs.length - 1 ? '' : segs[k + 1].split(' ')[0];
+        const traps = trapVariants(answer, nextWord, prepTraps)
+          .map((v) => ({ v, tie: hash(`${x.id}|${k}|${v.text}`) })).sort((p, q) => p.tie - q.tie).map((t) => t.v);
+        const answerFirst = stripTok(answer.split(' ')[0]);
+        const answerWords = answer.split(' ').length;
+        const others = segPool
+          .filter((p) => p.lc !== answer.toLowerCase() && !(p.sentenceId === x.id && p.at < k))
+          .map((p) => ({
+            p,
+            score: (p.sentenceId === x.id ? 0 : p.first === answerFirst ? 1 : p.topic === x.topic ? 2 : 3) * 10 + Math.min(Math.abs(p.words - answerWords), 5),
+            tie: hash(`${x.id}|${k}|${p.lc}`),
+          }))
+          .sort((p, q) => p.score - q.score || p.tie - q.tie)
+          .slice(0, 8)
+          .map((o) => o.p.text);
+
+        if (traps[0]) add(traps[0].text, traps[0].tag);
+        if (others[0]) add(others[0]);
+        if (traps[1]) add(traps[1].text, traps[1].tag);
+        for (const text of others.slice(1)) add(text);
+        return { answer, options: picked };
+      });
     }
 
     for (const e of lib.expressions.values()) {
@@ -377,48 +354,12 @@ const OpicCore = (() => {
     }
 
     for (const s of live) {
-      const bucket = `t_${keyOf(s.topic)}`;
-      const base = { sentenceId: s.id, sourceId: s.id, comboType: s.comboType };
       const steps = buildSteps(s);
-      if (steps.length === segsOf.get(s.id).length) {
-        push(s, 'build', 'build', s.deck, s.topic, bucket, { ko: s.ko, en: s.en, note: s.note, steps }, base);
-      }
-
-      s.chunks.forEach((c, i) => {
-        const cz = clozeFromChunk(s.en, c.text);
-        if (!cz) return;
-        const id = `${s.id}#cloze${i}`;
-        const enLc = s.en.toLowerCase();
-        const answerWords = c.text.split(' ').length;
-        const distractors = chunkPool
-          .filter((p) => p.lc !== c.text.toLowerCase() && !enLc.includes(p.lc))
-          .map((p) => ({ p, score: (p.topic === s.topic ? 0 : 10) + Math.min(Math.abs(p.words - answerWords), 5), tie: hash(id + p.lc) }))
-          .sort((a, b) => a.score - b.score || a.tie - b.tie)
-          .slice(0, 3)
-          .map((x) => x.p.text);
-        if (!distractors.length) return;
-        push(s, `cloze${i}`, 'cloze_choice', s.deck, s.topic, bucket,
-          { text: cz.text, answer: cz.answer, options: [cz.answer, ...distractors], ko: s.ko, en: s.en, note: s.note },
-          Object.assign({ reusable: c.reusable }, base));
-      });
-
-      if (grammar.article) {
-        const ac = grammarCloze(s.en, ['a', 'an', 'the'], articleBigrams);
-        if (ac) {
-          push(s, 'article', 'cloze_choice', s.deck, s.topic, bucket,
-            { text: ac.text, answer: ac.answer, options: ARTICLE_OPTIONS.slice(), fixedOrder: true, ko: s.ko, en: s.en, note: s.note, grammar: 'article' },
-            base);
-        }
-      }
-      if (grammar.preposition) {
-        const pc = grammarCloze(s.en, PREP_TARGETS, prepBigrams, true);
-        if (pc) {
-          const options = ['in', 'on', 'at'].includes(pc.answer) ? ['in', 'on', 'at'] : ['in', 'on', 'at', pc.answer];
-          push(s, 'prep', 'cloze_choice', s.deck, s.topic, bucket,
-            { text: pc.text, answer: pc.answer, options, fixedOrder: true, ko: s.ko, en: s.en, note: s.note, grammar: 'preposition' },
-            base);
-        }
-      }
+      if (steps.some((step) => !step.options.length)) continue; // 보기를 만들 다른 문장이 아직 없다
+      const traps = [...new Set(steps.flatMap((step) => step.options.map((o) => o.tag).filter(Boolean)))];
+      push(s, 'build', 'build', s.deck, s.topic, `t_${keyOf(s.topic)}`,
+        { ko: s.ko, en: s.en, note: s.note, steps, traps },
+        { sentenceId: s.id, sourceId: s.id, comboType: s.comboType });
     }
 
     for (const m of lib.mistakes.values()) {
@@ -456,10 +397,7 @@ const OpicCore = (() => {
   const isDue = (st, today) => !!st && st.d != null && st.d <= today && st.g !== 1;
   const deckOf = (card, st) => (card.deck === 'new' && st && st.m === 1 ? 'mine' : card.deck);
 
-  function intervalFor(stage, reusable) {
-    const idx = reusable ? Math.max(1, stage - 1) : stage; // 돌려 쓰는 덩어리는 한 단계 짧게
-    return INTERVALS[Math.min(Math.max(idx, 0), MAX_STAGE)];
-  }
+  const intervalFor = (stage) => INTERVALS[Math.min(Math.max(stage, 0), MAX_STAGE)];
 
   // result: known | correct | unsure | unknown | wrong | seen
   // mode 'free': 아직 복습일이 안 된 카드는 맞혀도 단계가 안 오른다(미리 연습). 틀리면 언제나 반영된다.
@@ -479,7 +417,7 @@ const OpicCore = (() => {
       const early = mode === 'free' && prev.d != null && prev.d > today;
       if (early || prev.g === 1) return { state: prev, correct: true, changed: false };
       next.s = Math.min(MAX_STAGE, prev.s + 1);
-      next.d = addDays(today, intervalFor(next.s, card.reusable));
+      next.d = addDays(today, intervalFor(next.s));
       next.c = prev.l === today ? Math.max(prev.c, 1) : prev.c + 1;
       next.t = prev.t + 1;
       if (card.deck === 'mistake' && next.c >= 3) next.g = 1; // 서로 다른 날 세 번 연속 → 졸업
@@ -534,12 +472,9 @@ const OpicCore = (() => {
   const SLOTS = ['mistake', 'mine', 'mistake', 'new', 'mine'];
   const RANK_BONUS = [6, 4, 2, 1, 0];
 
-  function streamGroup(card, st) {
-    if (card.deck === 'mistake' || (card.payload && card.payload.grammar)) return 'mistake';
-    return deckOf(card, st);
-  }
+  const streamGroup = (card, st) => deckOf(card, st);
 
-  // ctx: { today, states, rankOf(mistakeId), categoryRank(category), n: 이번에 낸 장수,
+  // ctx: { today, states, rankOf(mistakeId), n: 이번에 낸 장수,
   //        recent: 최근에 낸 sourceId들, reask: [{ id, at }], shown: Map(카드 id → 이번에 낸 횟수),
   //        lastTopic, linked: 1~2순위 실수와 엮인 문장 id Set, rand }
   // 돌려주는 값: { card, reason: 'again' | 'due' | 'fresh' | 'ahead' } 또는 카드가 하나도 없으면 null
@@ -561,10 +496,7 @@ const OpicCore = (() => {
     const linked = ctx.linked || new Set();
     const shown = ctx.shown || new Map();
     const weekAgo = addDays(today, -7);
-    const rankIdxOf = (c) => {
-      const r = c.mistakeId ? ctx.rankOf(c.mistakeId) : ctx.categoryRank ? ctx.categoryRank(c.payload.grammar) : 'watch';
-      return Math.max(0, RANKS.indexOf(r));
-    };
+    const rankIdxOf = (c) => Math.max(0, RANKS.indexOf(ctx.rankOf(c.mistakeId)));
 
     const groups = { mistake: [], mine: [], new: [] };
     for (const c of cards) {
@@ -581,9 +513,7 @@ const OpicCore = (() => {
         tier = 0; // 복습일이 된 카드: 순위 높은 실수, 오래 밀린 것부터
         sort = rIdx * 1e9 + Number(st.d.replace(/-/g, ''));
       } else if (!isSeen(st)) {
-        // 새 테마 문장은 조립 카드를 먼저 만난 뒤에 다른 유형이 나온다.
-        if (c.deck === 'new' && c.type !== 'intro' && c.type !== 'build' && !isSeen(states.get(keyOf(`${c.sentenceId}#build`)))) continue;
-        tier = 1; // 처음 보는 카드
+                tier = 1; // 처음 보는 카드
         sort = c.deck === 'new'
           ? c.order * 10 + (TYPE_ORDER[c.type] || 0)
           : rIdx * 1e10 + (linked.has(c.sentenceId) ? 0 : 5e9) + (hash(c.id + today) % 4e9);
@@ -628,7 +558,7 @@ const OpicCore = (() => {
   function huntCards(cards, category) {
     const articleFamily = category === 'article' || category === 'article_extra';
     return cards.filter((c) =>
-      (c.deck === 'mistake' && c.category === category) || (c.payload && c.payload.grammar === (articleFamily ? 'article' : category)));
+      (c.deck === 'mistake' && c.category === category) || (c.type === 'build' && c.payload.traps.includes(articleFamily ? 'article' : category)));
   }
 
   function shuffle(list, rand) {

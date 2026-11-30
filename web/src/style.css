@@ -35,6 +35,7 @@ body {
   font-family: var(--font-body);
   font-size: 1rem;
   line-height: 1.55;
+  word-break: keep-all; /* 한국어가 낱말 중간에서 끊기지 않게 */
   display: flex;
   flex-direction: column;
 }
@@ -125,6 +126,8 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
 .stream-stat .is-done, .bar-fill.is-done { color: var(--ok); }
 .bar-fill.is-done { background: var(--ok); }
 .assembly { font-size: 1.4rem; font-weight: 500; line-height: 1.6; overflow-wrap: anywhere; }
+.slot { display: inline-block; height: 1.15em; max-width: 100%; border-bottom: 2px solid var(--line); vertical-align: baseline; }
+.slot.is-now { border-bottom: 3px solid var(--accent); }
 .seg.is-fixed { color: var(--ok); }
 .seg.is-fixed s { color: var(--bad); font-weight: 400; }
 .tag-again { margin-left: 0.5rem; color: var(--bad); border-color: var(--bad); }

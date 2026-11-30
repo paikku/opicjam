@@ -142,23 +142,13 @@
     if (!m) return 'watch';
     return C.effectiveRank(m, S.ranks.get(C.keyOf(mistakeId)), studyDays(), S.today);
   }
-  // 카테고리에서 가장 높은 순위. 관사는 '필요 없는 관사'까지 한 묶음으로 본다.
-  function categoryRank(category) {
-    const family = category === 'article' ? ['article', 'article_extra'] : [category];
-    let best = C.RANKS.length - 1;
-    for (const m of S.lib.mistakes.values()) {
-      if (family.includes(m.category)) best = Math.min(best, C.RANKS.indexOf(rankOf(m.id)));
-    }
-    return C.RANKS[best];
-  }
   function dayLog() {
     return Object.assign({ date: S.today, n: 0, right: 0, newCount: 0, wrong: [] }, S.days.get(S.today));
   }
   function rebuild() {
     S.today = C.localDate();
     S.lib = C.buildLibrary(S.sessionDocs);
-    const hot = (cat) => ['1', '2'].includes(categoryRank(cat));
-    S.cards = C.buildCards(S.lib, { grammar: { article: hot('article'), preposition: hot('preposition') } });
+    S.cards = C.buildCards(S.lib);
     S.linked = new Set();
     for (const sen of S.lib.sentences.values()) {
       if (sen.mistakeIds.some((id) => S.lib.mistakes.has(id) && ['1', '2'].includes(rankOf(id)))) S.linked.add(sen.id);
@@ -241,7 +231,7 @@
     const run = S.stream;
     S.today = C.localDate();
     const pick = C.pickNext(S.cards, {
-      today: S.today, states: S.states, rankOf, categoryRank, linked: S.linked,
+      today: S.today, states: S.states, rankOf, linked: S.linked,
       n: run.n, recent: run.recent, reask: run.reask, shown: run.shown, lastTopic: run.lastTopic,
     });
     if (!pick) {
@@ -271,13 +261,13 @@
     const fresh = !C.isSeen(S.states.get(card.key));
     run.step = card.type === 'build' && card.deck === 'new' && fresh ? 'preview' : 'ask';
     run.ui = {};
-    if (card.type === 'cloze_choice') run.ui.options = card.payload.fixedOrder ? card.payload.options.slice() : C.shuffle(card.payload.options);
+    if (card.type === 'cloze_choice') run.ui.options = card.payload.options.slice();
     if (card.type === 'pick_correct') run.ui.sides = C.shuffle(['wrong', 'right']);
     if (card.type === 'build') {
       const steps = card.payload.steps;
       run.ui.options = steps.map((st) => C.shuffle([st.answer, ...st.options.map((o) => o.text)]));
       run.ui.slips = new Map();
-      run.ui.k = steps.findIndex((st) => !st.given);
+      run.ui.k = 0;
     }
   }
 
@@ -516,12 +506,16 @@
       } else {
         const done = run.step === 'feedback';
         const k = done ? steps.length : run.ui.k;
+        // 문장 전체를 빈칸으로 깔아 두고, 앞에서부터 하나씩 채운다.
         const line = h('p', { class: 'assembly' });
-        steps.slice(0, k).forEach((st, i) => {
-          const slip = run.ui.slips.get(i);
-          line.append(h('span', { class: `seg${slip ? ' is-fixed' : ''}` }, slip ? h('s', null, slip) : null, slip ? ' ' : null, st.answer), ' ');
+        steps.forEach((st, i) => {
+          if (i < k) {
+            const slip = run.ui.slips.get(i);
+            line.append(h('span', { class: `seg${slip ? ' is-fixed' : ''}` }, slip ? h('s', null, slip) : null, slip ? ' ' : null, st.answer), ' ');
+          } else {
+            line.append(h('span', { class: `slot${i === k ? ' is-now' : ''}`, style: `width:${Math.max(2.4, st.answer.length * 0.5).toFixed(1)}em` }), ' ');
+          }
         });
-        if (!done) line.append(h('span', { class: 'blank' }));
         body.append(line);
         if (!done) {
           controls.append(h('div', { class: 'choices' }, run.ui.options[k].map((opt) =>
