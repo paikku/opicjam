@@ -329,7 +329,7 @@
     const key = C.keyOf(mistakeId);
     const rs = correct ? C.rankAfterRight(m, S.ranks.get(key), S.today) : C.rankAfterWrong(m, S.ranks.get(key), studyDays(), S.today);
     S.ranks.set(key, rs);
-    writer(`state/m_${C.keyOf(m.category)}`).patch({ ranks: { [key]: rs } });
+    writer(`state/m_${C.bucketKey(m.category)}`).patch({ ranks: { [key]: rs } });
   }
 
   // 조립 카드에 들어 있던 함정을 피했는지, 걸렸는지 기록한다.
@@ -349,7 +349,7 @@
     });
     for (const [mistakeId, avoided] of perMistake) noteMistake(mistakeId, avoided);
     for (const [category, marks] of perCategory) {
-      const doc = `m_${C.keyOf(category)}`;
+      const doc = `m_${C.bucketKey(category)}`;
       const log = ((S.trapLogs.get(doc) || '') + marks).slice(-30);
       S.trapLogs.set(doc, log);
       writer(`state/${doc}`).patch({ trapLog: log });
@@ -851,7 +851,7 @@
       m.note ? h('p', { class: 'note' }, m.note) : null,
       h('p', { class: 'muted small' }, [CATEGORY_KO[m.category] || m.category, m.seenSessions.length ? `나온 회차 ${m.seenSessions.join(', ')}` : null].filter(Boolean).join(' · ')));
     const logs = [...S.trapLogs].filter(([, log]) => log.length).map(([doc, log]) => {
-      const cat = Object.keys(CATEGORY_KO).find((k) => `m_${C.keyOf(k)}` === doc) || doc.replace(/^m_/, '');
+      const cat = Object.keys(CATEGORY_KO).find((k) => `m_${C.bucketKey(k)}` === doc) || doc.replace(/^m_/, '');
       return { cat, total: log.length, slips: log.split('1').length - 1 };
     });
     if (logs.length) {
@@ -859,10 +859,19 @@
         h('dl', { class: 'stats' }, logs.map((x) => h('div', null, h('dt', null, CATEGORY_KO[x.cat] || x.cat), h('dd', null, `${x.slips} / ${x.total}`)))),
         h('p', { class: 'muted small' }, '종류별 최근 30번 기준입니다.')));
     }
+    // 순위는 실수 묶음(관사, 시제 …) 단위로 매겨지므로, 순위 안에서 종류별로 묶어 보여 준다.
     for (const rank of C.RANKS) {
       const list = all.filter((m) => m.category !== 'pronunciation' && rankOf(m.id) === rank);
       if (!list.length) continue;
-      page.append(h('section', { class: 'block' }, h('h2', null, `${RANK_KO[rank]} · ${list.length}`), h('ul', { class: 'plain mistake-list' }, list.map(item))));
+      const groups = new Map();
+      for (const m of list) groups.set(m.category, (groups.get(m.category) || []).concat(m));
+      const block = h('section', { class: 'block' }, h('h2', null, `${RANK_KO[rank]} · ${groups.size}종류 ${list.length}개`));
+      for (const [cat, items] of [...groups].sort((x, y) => y[1].length - x[1].length)) {
+        block.append(h('details', { class: 'group' },
+          h('summary', null, h('span', { class: 'row-main' }, CATEGORY_KO[cat] || cat), h('span', { class: 'row-meta' }, `${items.length}개`)),
+          h('ul', { class: 'plain mistake-list' }, items.map(item))));
+      }
+      page.append(block);
     }
     const pron = all.filter((m) => m.category === 'pronunciation');
     if (pron.length) page.append(h('section', { class: 'block' }, h('h2', null, `발음 메모 · ${pron.length}`), h('ul', { class: 'plain mistake-list' }, pron.map(item))));

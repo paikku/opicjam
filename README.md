@@ -4,7 +4,8 @@ Claude 음성 세션으로 하는 오픽 말하기 연습을 보조하는 개인
 
 - 앱: https://claude.ai/artifact/L42R5DsKd7x2kwn2rtbJ6h (본인만 열 수 있는 claude.ai 아티팩트)
 - 요구사항: [docs/requirements.md](docs/requirements.md) — 13장이 현재 구조
-- 오픽 프로젝트에 넣을 지침: [docs/project-instructions.md](docs/project-instructions.md)
+- 세션 JSON 규격(앱이 실제로 읽는 형식): [docs/session-json.md](docs/session-json.md)
+- 오픽 프로젝트 쪽 설정: [docs/project-instructions.md](docs/project-instructions.md)
 
 ## 구조
 

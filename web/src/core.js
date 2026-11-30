@@ -11,7 +11,15 @@ const OpicCore = (() => {
   const arr = (v) => (Array.isArray(v) ? v : []);
   const isStr = (v) => typeof v === 'string' && v.trim() !== '';
   const norm = (s) => String(s).replace(/\s+/g, ' ').trim();
-  const keyOf = (id) => String(id).replace(/[^A-Za-z0-9_-]/g, '_');
+  // 저장소 문서 이름·필드 이름으로 쓸 수 있는 글자만 남긴다.
+  // bucketKey: 상태 문서 이름용(주제·카테고리). 겹쳐도 해가 없어서 단순 치환만 한다.
+  // keyOf: 카드·실수의 키. 영문 id는 그대로 치환하고, 한글 등이 섞이면 뒤에 해시를 붙여 서로 겹치지 않게 한다.
+  const bucketKey = (name) => String(name).replace(/[^A-Za-z0-9_-]/g, '_');
+  const keyOf = (id) => {
+    const text = String(id);
+    const safe = bucketKey(text);
+    return /[^\x20-\x7E]/.test(text) ? `${safe}-${hash(text).toString(36)}` : safe;
+  };
   const stripTok = (t) => String(t).toLowerCase().replace(/^[^a-z0-9']+|[^a-z0-9']+$/g, '');
 
   function hash(str) {
@@ -238,6 +246,22 @@ const OpicCore = (() => {
       const half = Math.ceil(words.length / 2);
       segs = [{ w: words.slice(0, half) }, { w: words.slice(half) }];
     }
+    // 함정 자리가 덩어리 경계에 걸쳐 있으면 그 덩어리들을 합친다.
+    // 함정은 한 덩어리 안에 있어야 오답 보기로 만들 수 있다 (order_split이 그 자리를 갈라놓은 경우 포함).
+    for (const t of arr(s.traps)) {
+      const want = t.right.split(' ').map(stripTok);
+      const flat = segs.flatMap((seg, si) => seg.w.map((w) => ({ si, tok: stripTok(w) })));
+      for (let at = 0; at + want.length <= flat.length; at++) {
+        if (!want.every((x, j) => flat[at + j].tok === x)) continue;
+        const from = flat[at].si;
+        const to = flat[at + want.length - 1].si;
+        if (to > from) {
+          segs[from].w = segs.slice(from, to + 1).flatMap((x) => x.w);
+          segs.splice(from + 1, to - from);
+        }
+        break;
+      }
+    }
     return segs.map((x) => x.w.join(' '));
   }
 
@@ -356,7 +380,7 @@ const OpicCore = (() => {
     }
 
     for (const e of lib.expressions.values()) {
-      push(e, 'intro', 'intro', 'new', e.topic, `t_${keyOf(e.topic)}`,
+      push(e, 'intro', 'intro', 'new', e.topic, `t_${bucketKey(e.topic)}`,
         { chunk: e.chunk, ko: e.ko, exampleEn: e.exampleEn, exampleKo: e.exampleKo, speak: e.exampleEn || e.chunk },
         { sourceId: e.id });
     }
@@ -365,14 +389,14 @@ const OpicCore = (() => {
       const steps = buildSteps(s);
       if (steps.some((step) => !step.options.length)) continue; // 보기를 만들 다른 문장이 아직 없다
       const traps = [...new Set(steps.flatMap((step) => step.options.map((o) => o.tag).filter(Boolean)))];
-      push(s, 'build', 'build', s.deck, s.topic, `t_${keyOf(s.topic)}`,
+      push(s, 'build', 'build', s.deck, s.topic, `t_${bucketKey(s.topic)}`,
         { ko: s.ko, en: s.en, note: s.note, steps, traps },
         { sentenceId: s.id, sourceId: s.id, comboType: s.comboType });
     }
 
     for (const m of lib.mistakes.values()) {
       if (m.category === 'pronunciation') continue; // 발음은 카드로 만들지 않고 목록에만 보인다.
-      const bucket = `m_${keyOf(m.category)}`;
+      const bucket = `m_${bucketKey(m.category)}`;
       const base = { mistakeId: m.id, sourceId: m.id, category: m.category };
       if (m.wrong !== m.right) {
         push(m, 'pick', 'pick_correct', 'mistake', m.category, bucket, { wrong: m.wrong, right: m.right, note: m.note }, base);
@@ -617,7 +641,7 @@ const OpicCore = (() => {
 
   return {
     INTERVALS, MAX_STAGE, RANKS, COMBO_ORDER,
-    keyOf, addDays, localDate, norm, stripTok,
+    keyOf, bucketKey, addDays, localDate, norm, stripTok,
     validateFile, buildLibrary, buildCards, segmentSentence, trapVariants,
     isSeen, isDue, deckOf, intervalFor, applyAnswer,
     effectiveRank, rankAfterWrong, rankAfterRight, demote,

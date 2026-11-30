@@ -185,6 +185,13 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
 }
 .sentence-list .en, .mistake-list .en, .wrong-list .en { font-size: 1.05rem; }
 
+.group { border: 1px solid var(--line); border-radius: 0.75rem; background: var(--surface); }
+.group > summary { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; min-height: 3rem; padding: 0.5rem 0.9rem; cursor: pointer; list-style: none; }
+.group > summary::-webkit-details-marker { display: none; }
+.group[open] > summary { border-bottom: 1px solid var(--line); }
+.group .mistake-list { padding: 0.6rem; }
+.group .mistake-list li { background: var(--bg); }
+
 /* 문장 모음 */
 .chips { display: flex; gap: 0.4rem; overflow-x: auto; padding-bottom: 0.25rem; }
 .chip {

@@ -18,3 +18,11 @@
 ## 게시
 
 화면을 고치면 `web/dist/opicjam.html` 을 https://claude.ai/artifact/L42R5DsKd7x2kwn2rtbJ6h 에 다시 게시한다 (`url` 로 지정, 기능 선언은 그대로 둔다).
+
+## 오픽 프로젝트와 주고받는 자리
+
+- 프로젝트(claude.ai 대화)의 지침·메모리는 여기서 읽을 수 없다. 프로젝트가 앱 데이터베이스에 써 준 것만 볼 수 있다.
+- `sessions` — 프로젝트가 쓰는 세션 JSON. 실제 데이터 확인은 여기서 한다.
+- `meta/schema` — 프로젝트가 읽는 형식 문서. `docs/session-json.md` 를 고치면 이 문서도 같은 내용으로 다시 올린다 (`{ text, updated, source }`).
+- `meta/opic-core` — 사용자가 요청하면 프로젝트가 메모리 사본을 써 주는 자리.
+- 실제 데이터로 화면을 볼 때: `sessions` 를 폴더로 내려받아 `node web/test/preview.mjs web/dist/shots-real <폴더>`. 내려받은 데이터는 커밋하지 않는다.

@@ -343,3 +343,29 @@ test('주제 말하기: 마지막에 맞힌 문장만 모으고, 시간은 100% 
   assert.deepEqual(plan.seconds.slice(1), [Math.round(plan.seconds[0] * 0.75), Math.round(plan.seconds[0] * 0.5)]);
   assert.deepEqual(C.talkTopics(cards, states).get('bank'), { total: 4, ready: 3 });
 });
+
+test('함정 자리가 order_split 경계에 걸쳐 있어도 덩어리를 합쳐서 보기로 만든다', () => {
+  const data = structuredClone(sample);
+  data.sentences.push(
+    { id: 'r01', ko: '시간이 많이 절약돼요.', en: 'It saves me a lot of time.', topic: 'reason', combo_type: 'reason',
+      order_split: ['It saves me', 'a lot', 'of time.'],
+      traps: [{ right: 'a lot of', wrong: 'lot of', category: 'article' }, { right: 'It saves', wrong: 'It save', category: 'third_person_s' }] },
+    { id: 'r03', ko: '훨씬 싸요.', en: "It's much cheaper.", topic: 'reason', combo_type: 'reason',
+      traps: [{ right: 'much cheaper', wrong: 'more cheaper', category: 'other' }] },
+  );
+  const cards = byId(C.buildCards(C.buildLibrary([{ id: 's', data }])));
+  const r01 = cards.get('r01#build').payload.steps;
+  assert.deepEqual(r01.map((x) => x.answer), ['It saves me', 'a lot of time.']);
+  assert.ok(r01[1].options.some((o) => o.text === 'lot of time.' && o.tag === 'article'));
+  assert.ok(r01[0].options.some((o) => o.text === 'It save me' && o.tag === 'third_person_s'));
+  const r03 = cards.get('r03#build').payload.steps;
+  assert.ok(r03.some((x) => x.options.some((o) => o.text.startsWith('more cheaper') || o.text.includes('more cheaper'))));
+});
+
+test('키: 영문 id는 그대로, 한글이 섞인 id는 서로 겹치지 않는다', () => {
+  assert.equal(C.keyOf('bank-desc-01#build'), 'bank-desc-01_build');
+  assert.equal(C.keyOf('m-art-an-umbrella#pick'), 'm-art-an-umbrella_pick');
+  assert.notEqual(C.keyOf('카페-01#build'), C.keyOf('호텔-01#build'));
+  assert.match(C.keyOf('카페-01#build'), /^[A-Za-z0-9_-]+$/);
+  assert.equal(C.bucketKey('카페'), '__', '상태 문서 이름은 예전 규칙 그대로');
+});
