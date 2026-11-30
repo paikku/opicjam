@@ -121,10 +121,19 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
 /* 학습 */
 .study-top { display: flex; align-items: center; gap: 0.5rem; margin-left: -0.5rem; }
 .stream-top { display: grid; gap: 0.4rem; }
-.stream-top .bar { flex: none; }
+.stream-top .bar, .card > .bar { flex: none; }
 .stream-stat { display: flex; justify-content: space-between; gap: 0.75rem; font-family: var(--font-data); font-size: 0.8rem; color: var(--muted); font-variant-numeric: tabular-nums; }
 .stream-stat .is-done, .bar-fill.is-done { color: var(--ok); }
 .bar-fill.is-done { background: var(--ok); }
+.hero-count.is-ok { color: var(--ok); }
+.hero-count.is-up { color: var(--bad); }
+.talk-title { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.cues { margin: 0; padding-left: 1.4rem; display: grid; gap: 0.55rem; font-size: 1.1rem; }
+.cues li::marker { color: var(--muted); font-family: var(--font-data); font-size: 0.85rem; }
+.sentence-list li.is-stuck { border-color: var(--bad); background: var(--bad-bg); }
+.sentence-list li:has(.stuck-btn) { grid-template-columns: 1fr auto; align-items: start; }
+.stuck-btn { display: grid; gap: 0.25rem; text-align: left; border: 0; background: transparent; padding: 0; cursor: pointer; min-width: 0; }
+.stream-stat { flex-wrap: wrap; }
 .assembly { font-size: 1.4rem; font-weight: 500; line-height: 1.6; overflow-wrap: anywhere; }
 .slot { display: inline-block; height: 1.15em; max-width: 100%; border-bottom: 2px solid var(--line); vertical-align: baseline; }
 .slot.is-now { border-bottom: 3px solid var(--accent); }

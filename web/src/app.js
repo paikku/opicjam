@@ -16,7 +16,7 @@
     view: 'study', filterTopic: null,
     db: null, sessionDocs: [], lib: null, cards: [],
     states: new Map(), ranks: new Map(), days: new Map(), knownDocs: new Set(),
-    today: C.localDate(), stream: null, picked: null, result: null, linked: new Set(), saveFailed: false, toast: null,
+    today: C.localDate(), stream: null, picked: null, talk: null, result: null, linked: new Set(), trapLogs: new Map(), saveFailed: false, toast: null,
   };
 
   // ---------- DOM 도구 ----------
@@ -133,7 +133,7 @@
   }
 
   // ---------- 파생 데이터 ----------
-  const answeredOn = (log) => (log && log.n) || 0;
+  const answeredOn = (log) => ((log && log.n) || 0) + ((log && log.talk) || 0);
   function studyDays() {
     const set = new Set(S.lib ? S.lib.sessionDates : []);
     for (const [date, log] of S.days) if (answeredOn(log) > 0) set.add(date);
@@ -145,10 +145,10 @@
   function rankOf(mistakeId) {
     const m = S.lib.mistakes.get(mistakeId);
     if (!m) return 'watch';
-    return C.effectiveRank(m, S.ranks.get(C.keyOf(mistakeId)), studyDays(), S.today);
+    return C.effectiveRank(m, S.ranks.get(C.keyOf(mistakeId)));
   }
   function dayLog() {
-    return Object.assign({ date: S.today, n: 0, right: 0, newCount: 0, wrong: [] }, S.days.get(S.today));
+    return Object.assign({ date: S.today, n: 0, right: 0, newCount: 0, talk: 0, wrong: [] }, S.days.get(S.today));
   }
   function rebuild() {
     S.today = C.localDate();
@@ -189,6 +189,7 @@
         S.knownDocs.add(`state/${d.id}`);
         for (const [k, v] of Object.entries(data.cards || {})) S.states.set(k, v);
         for (const [k, v] of Object.entries(data.ranks || {})) S.ranks.set(k, v);
+        if (typeof data.trapLog === 'string') S.trapLogs.set(d.id, data.trapLog);
       }
       for (const d of daySnap.docs) {
         S.knownDocs.add(`days/${d.id}`);
@@ -209,7 +210,7 @@
       }
       S.phase = 'ready';
       rebuild();
-      const idle = !S.stream;
+      const idle = !S.stream || S.stream.finished;
       ensureStream();
       if (idle || S.view !== 'study') render();
     }, (err) => {
@@ -221,26 +222,31 @@
   }
 
   // ---------- 학습 진행 ----------
-  // 끝없는 출제: 카드를 미리 뽑아 두지 않고, 한 장 풀 때마다 다음 한 장을 고른다.
+  // 출제: 카드를 미리 뽑아 두지 않고, 한 장 풀 때마다 다음 한 장을 고른다.
+  // 복습할 카드 → 처음 보는 카드 순서이고, 둘 다 떨어지면 멈춘다(같은 날 재탕은 하지 않는다).
   function ensureStream() {
     if (!S.cards.length) {
       S.stream = null;
       return;
     }
-    if (S.stream) return;
-    S.stream = { stream: true, title: '학습', queue: [], i: 0, n: 0, recent: [], reask: [], shown: new Map(), lastTopic: null, answered: 0, right: 0, wrong: [], streak: 0 };
+    if (S.stream && !S.stream.finished) return;
+    S.stream = Object.assign({ stream: true, title: '학습', queue: [], i: 0, n: 0, recent: [], reask: [], asked: new Set(), lastTopic: null, dueDone: 0, answered: 0, right: 0, wrong: [], streak: 0 }, S.stream && { n: S.stream.n, recent: S.stream.recent, asked: S.stream.asked, dueDone: S.stream.dueDone });
     advanceStream();
   }
+
+  const streamCtx = (run) => ({ today: S.today, states: S.states, rankOf, linked: S.linked, n: run.n, recent: run.recent, reask: run.reask, lastTopic: run.lastTopic });
 
   function advanceStream() {
     const run = S.stream;
     S.today = C.localDate();
-    const pick = C.pickNext(S.cards, {
-      today: S.today, states: S.states, rankOf, linked: S.linked,
-      n: run.n, recent: run.recent, reask: run.reask, shown: run.shown, lastTopic: run.lastTopic,
-    });
+    const before = run.reason;
+    const pick = C.pickNext(S.cards, streamCtx(run));
+    // 복습을 하다가 복습할 카드가 다 떨어진 순간: '오늘 복습 끝'을 한 번 보여 준다.
+    run.marker = run.dueDone > 0 && !run.markerShown && (!pick || pick.reason === 'fresh') && (before === 'due' || before === 'again');
+    if (run.marker) run.markerShown = true;
     if (!pick) {
-      S.stream = null;
+      run.finished = true;
+      run.queue = [];
       return;
     }
     run.queue = [pick.card];
@@ -297,29 +303,57 @@
       run.streak = 0;
       if (!run.wrong.includes(card)) run.wrong.push(card);
       log.wrong = [...new Set(log.wrong.concat(card.id))].slice(-40);
-      if (card.mistakeId) {
-        const m = S.lib.mistakes.get(card.mistakeId);
-        const key = C.keyOf(card.mistakeId);
-        const rs = C.rankAfterWrong(m, S.ranks.get(key), studyDays(), S.today);
-        S.ranks.set(key, rs);
-        writer(`state/${card.bucket}`).patch({ ranks: { [key]: rs } });
-      }
     }
+    if (card.mistakeId && out.correct != null) noteMistake(card.mistakeId, out.correct);
+    if (card.type === 'build' && result !== 'seen') noteTraps(card, run.ui.slips);
     if (run.stream) {
-      // 틀리면 다섯 장쯤 뒤에 다시 낸다. 맞히면 대기에서 뺀다. 같은 카드는 한 번에 세 번까지만.
+      // 틀린 카드는 열 장쯤 뒤에 한 번만 다시 낸다. 그 뒤는 내일의 복습에 맡긴다.
       const at = run.reask.findIndex((r) => r.id === card.id);
-      if (out.correct === false) {
-        const tries = at >= 0 ? run.reask[at].tries + 1 : 1;
-        if (at >= 0) run.reask.splice(at, 1);
-        if (tries <= 3) run.reask.push({ id: card.id, at: run.n + 5, tries });
-      } else if (at >= 0) {
-        run.reask.splice(at, 1);
+      if (at >= 0) run.reask.splice(at, 1);
+      else if (out.correct === false && !run.asked.has(card.id)) {
+        run.asked.add(card.id);
+        run.reask.push({ id: card.id, at: run.n + 10 });
       }
+      if (run.reason === 'due') run.dueDone += 1;
     }
     run.answered += 1;
     run.lastCorrect = out.correct;
     S.days.set(S.today, log);
     writer(`days/${S.today}`).patch(log);
+  }
+
+  // 실수 장부 항목 하나에 대한 증거: 틀렸으면 순위를 올리고, 맞혔으면 '맞힌 날'로 쌓는다.
+  function noteMistake(mistakeId, correct) {
+    const m = S.lib.mistakes.get(mistakeId);
+    if (!m) return;
+    const key = C.keyOf(mistakeId);
+    const rs = correct ? C.rankAfterRight(m, S.ranks.get(key), S.today) : C.rankAfterWrong(m, S.ranks.get(key), studyDays(), S.today);
+    S.ranks.set(key, rs);
+    writer(`state/m_${C.keyOf(m.category)}`).patch({ ranks: { [key]: rs } });
+  }
+
+  // 조립 카드에 들어 있던 함정을 피했는지, 걸렸는지 기록한다.
+  // 실수 장부와 이어진 함정은 그 항목의 순위에 반영하고, 종류별로는 최근 30번의 결과를 남긴다.
+  function noteTraps(card, slips) {
+    const perMistake = new Map();
+    const perCategory = new Map();
+    card.payload.steps.forEach((st, k) => {
+      const chosen = slips.has(k) ? st.options.find((o) => o.text === slips.get(k)) : null;
+      for (const tag of new Set(st.options.map((o) => o.tag).filter(Boolean))) {
+        perCategory.set(tag, (perCategory.get(tag) || '') + (chosen && chosen.tag === tag ? '1' : '0'));
+      }
+      for (const o of st.options) {
+        if (!o.mistakeId) continue;
+        perMistake.set(o.mistakeId, perMistake.get(o.mistakeId) === false || chosen === o ? false : true);
+      }
+    });
+    for (const [mistakeId, avoided] of perMistake) noteMistake(mistakeId, avoided);
+    for (const [category, marks] of perCategory) {
+      const doc = `m_${C.keyOf(category)}`;
+      const log = ((S.trapLogs.get(doc) || '') + marks).slice(-30);
+      S.trapLogs.set(doc, log);
+      writer(`state/${doc}`).patch({ trapLog: log });
+    }
   }
 
   function nextCard() {
@@ -328,7 +362,6 @@
       const card = run.queue[run.i];
       run.n += 1;
       run.recent = run.recent.concat(card.sourceId).slice(-12);
-      run.shown.set(card.id, (run.shown.get(card.id) || 0) + 1);
       run.lastTopic = card.topic;
       advanceStream();
       return render();
@@ -356,6 +389,131 @@
     render();
   }
 
+  // ---------- 주제 말하기 ----------
+  // 같은 답변을 시간을 줄여 가며 세 번 말한다. 끝나면 막힌 문장을 탭해서 내일 복습으로 보낸다.
+  function startTalk(topic) {
+    const plan = C.talkPlan(S.cards, S.states, topic);
+    if (plan.cards.length < C.TALK_MIN) {
+      S.toast = `맞힌 문장이 ${C.TALK_MIN}개 이상이어야 합니다.`;
+      return render();
+    }
+    S.talk = { topic, cards: plan.cards, seconds: plan.seconds, round: 0, phase: 'ready', stuck: new Set(), timer: null, endsAt: 0, timeUp: false };
+    S.view = 'study';
+    render();
+  }
+
+  function stopTalkTimer() {
+    if (S.talk && S.talk.timer) clearInterval(S.talk.timer);
+    if (S.talk) S.talk.timer = null;
+  }
+
+  function runTalkRound() {
+    const talk = S.talk;
+    talk.phase = 'running';
+    talk.timeUp = false;
+    talk.endsAt = Date.now() + talk.seconds[talk.round] * 1000;
+    render();
+    talk.timer = setInterval(() => {
+      const left = Math.max(0, talk.endsAt - Date.now());
+      const clock = document.getElementById('talk-clock');
+      const fill = document.getElementById('talk-fill');
+      if (clock) clock.textContent = `${Math.ceil(left / 1000)}초`;
+      if (fill) fill.style.width = `${(left / (talk.seconds[talk.round] * 1000)) * 100}%`;
+      if (left <= 0 && !talk.timeUp) {
+        talk.timeUp = true;
+        stopTalkTimer();
+        render();
+      }
+    }, 200);
+  }
+
+  function endTalkRound() {
+    const talk = S.talk;
+    stopTalkTimer();
+    if (talk.round < talk.seconds.length - 1) {
+      talk.round += 1;
+      talk.phase = 'ready';
+    } else {
+      talk.phase = 'check';
+    }
+    render();
+  }
+
+  function finishTalk() {
+    const talk = S.talk;
+    const log = dayLog();
+    log.talk += 1;
+    for (const card of talk.cards) {
+      if (!talk.stuck.has(card.id)) continue;
+      const out = C.applyAnswer(card, S.states.get(card.key), 'wrong', S.today, 'free');
+      S.states.set(card.key, out.state);
+      writer(`state/${card.bucket}`).patch({ cards: { [card.key]: out.state } });
+      log.wrong = [...new Set(log.wrong.concat(card.id))].slice(-40);
+    }
+    S.days.set(S.today, log);
+    writer(`days/${S.today}`).patch(log);
+    S.toast = talk.stuck.size ? `막힌 문장 ${talk.stuck.size}개는 내일 복습에 나옵니다.` : '막힘 없이 끝냈습니다.';
+    closeTalk();
+  }
+
+  function closeTalk() {
+    stopTalkTimer();
+    S.talk = null;
+    S.view = 'study';
+    rebuild();
+    ensureStream();
+    render();
+  }
+
+  function renderTalk() {
+    const talk = S.talk;
+    const wrap = h('main', { class: 'study' });
+    const title = `주제 말하기 · ${topicLabel(talk.topic)}`;
+    wrap.append(h('header', { class: 'study-top' },
+      h('button', { type: 'button', class: 'btn-icon', 'aria-label': '그만하기', onclick: closeTalk }, icon('close')),
+      h('span', { class: 'talk-title' }, title),
+      h('span', { class: 'study-count' }, talk.phase === 'check' ? '확인' : `${talk.round + 1} / ${talk.seconds.length}`)));
+    const body = h('section', { class: 'card' });
+    const controls = h('footer', { class: 'controls' });
+    wrap.append(body, controls);
+    const cues = () => h('ol', { class: 'cues' }, talk.cards.map((c) => h('li', null, c.payload.ko)));
+
+    if (talk.phase === 'ready') {
+      put(body,
+        h('p', { class: 'eyebrow' }, talk.round === 0 ? '같은 답변을 세 번, 시간을 줄여 가며 말합니다' : `${talk.round + 1}회차`),
+        h('p', { class: 'hero-count' }, `${talk.seconds[talk.round]}초`,
+          h('span', { class: 'hero-sub' }, ` ${talk.seconds.map((sec, i) => (i === talk.round ? `[${sec}]` : sec)).join(' → ')}`)),
+        cues());
+      controls.append(h('button', { type: 'button', class: 'btn btn-primary', onclick: runTalkRound }, talk.round === 0 ? '시작' : `${talk.round + 1}회차 시작`));
+    } else if (talk.phase === 'running') {
+      const left = Math.max(0, talk.endsAt - Date.now());
+      put(body,
+        h('div', { class: 'bar' }, h('div', { class: 'bar-fill', id: 'talk-fill', style: `width:${talk.timeUp ? 0 : (left / (talk.seconds[talk.round] * 1000)) * 100}%` })),
+        h('p', { class: `hero-count${talk.timeUp ? ' is-up' : ''}`, id: 'talk-clock' }, talk.timeUp ? '시간 끝' : `${Math.ceil(left / 1000)}초`),
+        cues());
+      controls.append(h('button', { type: 'button', class: 'btn btn-primary', onclick: endTalkRound },
+        talk.round < talk.seconds.length - 1 ? (talk.timeUp ? '다음 회차로' : '다 말했음') : (talk.timeUp ? '확인하기' : '다 말했음')));
+    } else {
+      put(body, h('p', { class: 'eyebrow' }, '막힌 문장을 탭하세요. 내일 복습에 다시 나옵니다.'),
+        h('ul', { class: 'plain sentence-list' }, talk.cards.map((c) => {
+          const on = talk.stuck.has(c.id);
+          return h('li', { class: on ? 'is-stuck' : '' },
+            h('button', { type: 'button', class: 'stuck-btn', 'aria-pressed': on ? 'true' : 'false', onclick: () => {
+              if (on) talk.stuck.delete(c.id); else talk.stuck.add(c.id);
+              render();
+            } }, h('span', { class: 'en' }, c.payload.en), h('span', { class: 'muted' }, c.payload.ko)),
+            speakButton(c.payload.en));
+        })));
+      controls.append(h('button', { type: 'button', class: 'btn btn-primary', onclick: finishTalk }, talk.stuck.size ? `끝 · 막힌 문장 ${talk.stuck.size}개` : '끝 · 막힘 없음'));
+    }
+    return wrap;
+  }
+
+  // 말하기를 할 수 있는 주제 (맞힌 문장이 TALK_MIN개 이상), 문장 많은 순
+  function talkable() {
+    return [...C.talkTopics(S.cards, S.states)].filter(([, row]) => row.ready >= C.TALK_MIN).sort((a, b) => b[1].ready - a[1].ready);
+  }
+
   // ---------- 화면: 공통 ----------
   function renderBanner() {
     const el = document.getElementById('banner');
@@ -368,9 +526,10 @@
     root.append(h('div', { id: 'banner', class: 'banner', hidden: !S.saveFailed, role: 'status' }, '저장이 안 되고 있습니다. 연결되면 다시 시도합니다.'));
     if (S.phase !== 'ready') return root.append(renderWaiting());
     if (S.view === 'result' && S.result) return root.append(renderResult());
+    if (S.view === 'study' && S.talk) return root.append(renderTalk());
     if (S.view === 'study' && S.picked) return root.append(renderStudy(S.picked));
     root.append(renderTabs());
-    if (S.view === 'study') root.append(S.stream ? renderStudy(S.stream) : renderEmpty());
+    if (S.view === 'study') root.append(!S.stream ? renderEmpty() : S.stream.marker || S.stream.finished ? renderPause(S.stream) : renderStudy(S.stream));
     else root.append(({ pick: renderPick, sentences: renderSentences, mistakes: renderMistakes }[S.view] || renderPick)());
     if (S.toast) {
       root.append(h('div', { class: 'toast', role: 'status' }, S.toast));
@@ -403,6 +562,48 @@
       renderRejected());
   }
 
+  // 복습이 끝난 순간(marker)과 오늘 낼 카드가 다 떨어졌을 때(finished)
+  function renderPause(run) {
+    const counts = C.streamCounts(S.cards, streamCtx(run));
+    const wrap = h('main', { class: 'study' });
+    wrap.append(renderStreamTop(run));
+    const body = h('section', { class: 'card' });
+    const controls = h('footer', { class: 'controls' });
+    wrap.append(body, controls);
+    put(body,
+      h('p', { class: 'eyebrow' }, run.finished ? '오늘 낼 문제를 다 풀었습니다' : '오늘 복습 끝'),
+      h('p', { class: 'hero-count is-ok' }, '끝', h('span', { class: 'hero-sub' }, ` 오늘 ${dayLog().n}장`)),
+      h('p', { class: 'muted' }, run.finished
+        ? '같은 날 같은 카드를 다시 푸는 것은 남는 게 적어서 내지 않습니다. 틀린 카드는 내일 다시 나옵니다. 더 하려면 주제 말하기를 하세요.'
+        : `복습할 카드를 다 풀었습니다. 이어서 처음 보는 카드 ${counts.fresh}장을 풀거나, 주제 말하기를 할 수 있습니다.`));
+    const topics = talkable().slice(0, 3);
+    if (topics.length) {
+      put(body, h('h2', null, '주제 말하기'), h('div', { class: 'rows' }, topics.map(([topic, row]) =>
+        h('button', { type: 'button', class: 'row-btn', onclick: () => startTalk(topic) },
+          h('span', { class: 'row-main' }, topicLabel(topic)), h('span', { class: 'row-meta' }, `${row.ready}문장`)))));
+    }
+    if (!run.finished) {
+      controls.append(h('button', { type: 'button', class: 'btn btn-primary', onclick: () => { run.marker = false; render(); } }, `새 카드 계속 · ${counts.fresh}장`));
+    }
+    return wrap;
+  }
+
+  function renderStreamTop(run) {
+    const log = dayLog();
+    const counts = C.streamCounts(S.cards, streamCtx(run));
+    const days = C.streak(activeDays(), S.today);
+    const reviewTotal = run.dueDone + counts.due;
+    const share = reviewTotal ? Math.round((run.dueDone / reviewTotal) * 100) : 100;
+    const reviewLeft = counts.due;
+    return h('header', { class: 'stream-top' },
+      h('div', { class: 'bar' }, h('div', { class: `bar-fill${reviewLeft === 0 ? ' is-done' : ''}`, style: `width:${share}%` })),
+      h('p', { class: 'stream-stat' },
+        h('span', null, `오늘 ${log.n}장`),
+        h('span', { class: reviewLeft === 0 ? 'is-done' : '' }, reviewLeft > 0 ? `복습 ${reviewLeft}장 남음` : '복습 끝'),
+        h('span', null, `새 카드 ${counts.fresh}장`),
+        days > 0 ? h('span', null, `${days}일 연속`) : null));
+  }
+
   // ---------- 화면: 골라서 ----------
   function renderPick() {
     const lib = S.lib;
@@ -421,12 +622,20 @@
         h('div', { class: 'rows' }, row('다시 풀기', `${todayWrong.length}장`, () => startPicked('오늘 틀린 것', C.shuffle(todayWrong))))));
     }
 
+    const talks = talkable();
+    page.append(h('section', { class: 'block' },
+      h('h2', null, '주제 말하기'),
+      h('p', { class: 'muted small' }, `같은 답변을 시간을 줄여 가며 세 번 소리 내어 말합니다. 맞힌 문장이 ${C.TALK_MIN}개 이상인 주제만 나옵니다.`),
+      talks.length
+        ? h('div', { class: 'rows' }, talks.map(([topic, info]) => row(topicLabel(topic), `${info.ready}문장`, () => startTalk(topic))))
+        : h('p', { class: 'muted small' }, '아직 없습니다. 학습 탭에서 문장을 맞히면 여기에 생깁니다.')));
+
     const topics = new Map();
     for (const s of lib.sentences.values()) if (!s.archived) topics.set(s.topic, (topics.get(s.topic) || 0) + 1);
     if (topics.size) {
       page.append(h('section', { class: 'block' },
         h('h2', null, '주제 통독'),
-        h('p', { class: 'muted small' }, '한 주제의 내 문장을 답변 순서대로 이어서 조립합니다.'),
+        h('p', { class: 'muted small' }, '한 주제의 내 문장을 답변 순서대로 이어서 조립합니다. 틀린 문장은 내일 복습에 나옵니다.'),
         h('div', { class: 'rows' }, [...topics].sort((a, b) => b[1] - a[1]).map(([topic, n]) =>
           row(topicLabel(topic), `${n}문장`, () => startPicked(`주제 통독 · ${topic}`, C.topicRun(S.cards, topic)))))));
     }
@@ -461,15 +670,7 @@
     const wrap = h('main', { class: 'study' });
 
     if (run.stream) {
-      const log = dayLog();
-      const left = C.DAILY_GOAL - log.n;
-      const days = C.streak(activeDays(), S.today);
-      wrap.append(h('header', { class: 'stream-top' },
-        h('div', { class: 'bar' }, h('div', { class: `bar-fill${left <= 0 ? ' is-done' : ''}`, style: `width:${Math.min(100, Math.round((log.n / C.DAILY_GOAL) * 100))}%` })),
-        h('p', { class: 'stream-stat' },
-          h('span', null, `오늘 ${log.n}장`),
-          h('span', { class: left <= 0 ? 'is-done' : '' }, left > 0 ? `필수까지 ${left}장` : '오늘 필수 끝'),
-          h('span', null, days > 0 ? `${days}일 연속` : ''))));
+      wrap.append(renderStreamTop(run));
     } else {
       const progress = run.endless ? `연속 정답 ${run.streak}` : `${run.i + 1} / ${run.queue.length}`;
       wrap.append(h('header', { class: 'study-top' },
@@ -481,7 +682,7 @@
     const deckLabel = DECK_KO[C.deckOf(card, S.states.get(card.key))];
     const where = card.deck === 'mistake' ? (CATEGORY_KO[card.category] || card.category) : card.topic;
     const again = run.stream && run.reason === 'again';
-    const why = run.stream ? { due: '복습', fresh: '처음', ahead: '미리 연습' }[run.reason] : null;
+    const why = run.stream ? { due: '복습', fresh: '처음' }[run.reason] : null;
     const body = h('section', { class: 'card' },
       h('p', { class: 'eyebrow' }, [deckLabel, where, why].filter(Boolean).join(' · '), again ? h('span', { class: 'tag tag-again' }, '방금 틀림') : null));
     const controls = h('footer', { class: 'controls' });
@@ -649,6 +850,15 @@
       h('div', { class: 'answer-line' }, h('p', { class: 'en' }, m.right), speakButton(m.right)),
       m.note ? h('p', { class: 'note' }, m.note) : null,
       h('p', { class: 'muted small' }, [CATEGORY_KO[m.category] || m.category, m.seenSessions.length ? `나온 회차 ${m.seenSessions.join(', ')}` : null].filter(Boolean).join(' · ')));
+    const logs = [...S.trapLogs].filter(([, log]) => log.length).map(([doc, log]) => {
+      const cat = Object.keys(CATEGORY_KO).find((k) => `m_${C.keyOf(k)}` === doc) || doc.replace(/^m_/, '');
+      return { cat, total: log.length, slips: log.split('1').length - 1 };
+    });
+    if (logs.length) {
+      page.append(h('section', { class: 'block' }, h('h2', null, '문장 조립에서 함정에 걸린 횟수'),
+        h('dl', { class: 'stats' }, logs.map((x) => h('div', null, h('dt', null, CATEGORY_KO[x.cat] || x.cat), h('dd', null, `${x.slips} / ${x.total}`)))),
+        h('p', { class: 'muted small' }, '종류별 최근 30번 기준입니다.')));
+    }
     for (const rank of C.RANKS) {
       const list = all.filter((m) => m.category !== 'pronunciation' && rankOf(m.id) === rank);
       if (!list.length) continue;

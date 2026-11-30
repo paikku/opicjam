@@ -12,7 +12,7 @@ const byId = (cards) => new Map(cards.map((c) => [c.id, c]));
 test('세션 JSON을 읽어 문장·실수·새 테마로 나눈다', () => {
   const lib = C.buildLibrary(docs());
   assert.equal(lib.rejected.length, 0);
-  assert.equal(lib.sentences.size, 8);
+  assert.equal(lib.sentences.size, 9);
   assert.equal(lib.sentences.get('bank-desc-01').deck, 'mine');
   assert.equal(lib.sentences.get('gym-routine-01').deck, 'new');
   assert.equal(lib.expressions.size, 2);
@@ -192,22 +192,27 @@ test('새 테마 카드는 네 번 맞히면 내 구문 덱으로 넘어간다',
   assert.equal(C.deckOf(card, st), 'mine');
 });
 
-test('실수 순위: 세 학습일 조용하면 한 단계 내리고, 사흘 안에 두 번 틀리면 1순위', () => {
+test('실수 순위: 맞힌 날이 사흘 쌓이면 한 단계 내리고, 사흘 안에 두 번 틀리면 1순위', () => {
   const m = { rank: '2', date: '2026-11-28' };
+  assert.equal(C.effectiveRank(m, undefined), '2', '앱 기록이 없으면 세션 JSON의 순위');
+
+  let rs;
+  for (const day of ['2026-11-29', '2026-11-29', '2026-11-30']) rs = C.rankAfterRight(m, rs, day);
+  assert.equal(C.effectiveRank(m, rs), '2', '같은 날 여러 번은 하루로 센다');
+  rs = C.rankAfterRight(m, rs, '2026-12-01');
+  assert.equal(C.effectiveRank(m, rs), '3', '맞힌 날 사흘 → 한 단계 내림');
+
   const days = ['2026-11-28', '2026-11-29', '2026-11-30', '2026-12-01'];
-  assert.equal(C.effectiveRank(m, undefined, days.slice(0, 3), '2026-11-30'), '2');
-  assert.equal(C.effectiveRank(m, undefined, days, '2026-12-01'), '3');
-
-  let rs = C.rankAfterWrong(m, undefined, days, '2026-12-01');
-  assert.deepEqual([rs.r, rs.since], ['3', '2026-12-01']);
-  rs = C.rankAfterWrong(m, rs, days.concat('2026-12-02'), '2026-12-02');
+  rs = C.rankAfterWrong(m, rs, days, '2026-12-02');
+  assert.deepEqual([rs.r, rs.since, rs.ok], ['3', '2026-12-02', []], '틀리면 맞힌 날 기록이 지워진다');
+  rs = C.rankAfterWrong(m, rs, days.concat('2026-12-02'), '2026-12-03');
   assert.equal(rs.r, '1');
+  rs = C.rankAfterRight(m, rs, '2026-12-03');
+  assert.equal(C.effectiveRank(m, rs), '1', '틀린 날에 맞힌 것은 세지 않는다');
 
-  const graduated = { rank: 'graduated', date: '2026-11-01' };
-  assert.equal(C.rankAfterWrong(graduated, undefined, days, '2026-12-01').r, '2');
-
-  const reimported = { rank: '1', date: '2026-12-05' };
-  assert.equal(C.effectiveRank(reimported, rs, ['2026-12-05'], '2026-12-05'), '1', '나중 세션 JSON의 순위가 기준');
+  assert.equal(C.rankAfterWrong({ rank: 'graduated', date: '2026-11-01' }, undefined, days, '2026-12-01').r, '2');
+  assert.equal(C.effectiveRank({ rank: '1', date: '2026-12-05' }, rs), '1', '나중 세션 JSON의 순위가 기준');
+  assert.equal(C.effectiveRank({ rank: '3', date: '2026-12-05' }, rs), '3');
 });
 
 function stream(overrides) {
@@ -222,7 +227,7 @@ function stream(overrides) {
 }
 const seenAll = (cards, patch) => new Map(cards.map((c) => [c.key, Object.assign({ s: 3, d: '2099-01-01', c: 1, t: 1, l: '2026-11-20', x: 1 }, patch && patch(c))]));
 
-test('끝없는 출제: 다섯 장마다 실수 2 · 내 구문 2 · 새 테마 1', () => {
+test('출제: 다섯 장마다 실수 2 · 내 구문 2 · 새 테마 1', () => {
   const { cards, ctx } = stream();
   const groups = [0, 1, 2, 3, 4].map((n) => {
     const { card } = C.pickNext(cards, Object.assign({}, ctx, { n }));
@@ -235,7 +240,7 @@ test('끝없는 출제: 다섯 장마다 실수 2 · 내 구문 2 · 새 테마 
   assert.equal(first.card.category, 'article', '1순위 실수가 먼저');
 });
 
-test('끝없는 출제: 방금 틀린 카드는 몇 장 뒤에 다시 나온다', () => {
+test('출제: 방금 틀린 카드는 몇 장 뒤에 다시 나온다', () => {
   const { cards, ctx } = stream({ n: 7, reask: [{ id: 'cafe-desc-01#build', at: 9 }] });
   assert.notEqual(C.pickNext(cards, ctx).card.id, 'cafe-desc-01#build', '아직 때가 안 됨');
   for (let n = 0; n < 9; n++) assert.notEqual(C.pickNext(cards, Object.assign({}, ctx, { n })).card.id, 'cafe-desc-01#build', '기다리는 동안은 다른 자리에도 안 나온다');
@@ -243,14 +248,14 @@ test('끝없는 출제: 방금 틀린 카드는 몇 장 뒤에 다시 나온다'
   assert.deepEqual([again.card.id, again.reason], ['cafe-desc-01#build', 'again']);
 });
 
-test('끝없는 출제: 복습일이 된 카드가 새 카드보다 먼저다', () => {
+test('출제: 복습일이 된 카드가 새 카드보다 먼저다', () => {
   const { cards, ctx } = stream({ n: 1 });
   ctx.states.set(C.keyOf('cafe-routine-01#build'), { s: 2, d: '2026-11-30', c: 1, t: 2, l: '2026-11-27' });
   const pick = C.pickNext(cards, ctx);
   assert.deepEqual([pick.card.id, pick.reason], ['cafe-routine-01#build', 'due']);
 });
 
-test('끝없는 출제: 새 테마는 표현 익히기 다음에 문장이 들어온 순서대로 나온다', () => {
+test('출제: 새 테마는 표현 익히기 다음에 문장이 들어온 순서대로 나온다', () => {
   const { cards, ctx } = stream({ n: 3 });
   for (const c of cards) if (c.type === 'intro') ctx.states.set(c.key, { s: 0, d: null, c: 0, t: 0, l: '2026-11-30', x: 1 });
   assert.equal(C.pickNext(cards, ctx).card.id, 'gym-routine-01#build');
@@ -259,28 +264,38 @@ test('끝없는 출제: 새 테마는 표현 익히기 다음에 문장이 들�
   assert.equal(C.pickNext(cards, ctx).card.id, 'gym-routine-02#build');
 });
 
-test('끝없는 출제: 낼 것이 다 떨어져도 약한 카드부터 미리 연습으로 계속 낸다', () => {
+test('출제: 복습일이 안 된 카드는 다시 내지 않는다 (재탕 없음)', () => {
   const { cards, ctx } = stream({ n: 1 });
-  ctx.states = seenAll(cards, (c) => (c.id === 'bank-exp-01#build' ? { s: 1, w: 3, lw: '2026-11-29' } : null));
-  const pick = C.pickNext(cards, ctx);
-  assert.deepEqual([pick.card.id, pick.reason], ['bank-exp-01#build', 'ahead'], '많이 틀리고 최근에 틀린 카드부터');
+  ctx.states = seenAll(cards);
+  assert.equal(C.pickNext(cards, ctx), null, '복습도 새 카드도 없으면 낼 것이 없다');
+  assert.deepEqual(C.streamCounts(cards, ctx), { due: 0, fresh: 0 });
 
-  ctx.shown = new Map([['bank-exp-01#build', 1]]);
-  assert.notEqual(C.pickNext(cards, ctx).card.id, 'bank-exp-01#build', '이번에 이미 낸 카드는 뒤로 밀린다');
+  ctx.reask = [{ id: 'bank-exp-01#build', at: 11 }];
+  assert.deepEqual(C.pickNext(cards, ctx).reason, 'again', '다시 낼 카드만 남았으면 기다리지 않고 낸다');
 
-  let state = { n: 0, recent: [], shown: new Map() };
-  const served = [];
-  for (let i = 0; i < 40; i++) {
-    const { card } = C.pickNext(cards, Object.assign({}, ctx, state, { rand: Math.random }));
-    served.push(card);
-    state = { n: state.n + 1, recent: state.recent.concat(card.sourceId), shown: new Map(state.shown).set(card.id, (state.shown.get(card.id) || 0) + 1) };
-  }
-  assert.equal(served.length, 40, '끝나지 않는다');
-  for (let i = 1; i < served.length; i++) assert.notEqual(served[i].sourceId, served[i - 1].sourceId, '같은 문장이 연달아 나오지 않는다');
-  assert.ok(served.filter((c) => c.deck === 'mistake').length >= 12, '실수 연습이 계속 섞인다');
+  ctx.reask = [];
+  ctx.states.set(C.keyOf('cafe-desc-01#build'), { s: 2, d: '2026-12-01', c: 1, t: 2, l: '2026-11-28' });
+  ctx.states.delete(C.keyOf('bank-desc-01#build'));
+  assert.deepEqual(C.streamCounts(cards, ctx), { due: 1, fresh: 1 });
+  assert.equal(C.pickNext(cards, ctx).card.id, 'cafe-desc-01#build', '복습이 남아 있으면 새 카드보다 먼저');
 });
 
-test('끝없는 출제: 졸업한 실수는 안 나오고, 카드가 없으면 null', () => {
+test('출제: 60장을 이어 내도 같은 문장이 연달아 나오지 않는다', () => {
+  const { cards, ctx } = stream();
+  let state = { n: 0, recent: [] };
+  const served = [];
+  for (let i = 0; i < 60; i++) {
+    const pick = C.pickNext(cards, Object.assign({}, ctx, state));
+    if (!pick) break;
+    served.push(pick.card);
+    ctx.states.set(pick.card.key, { s: 1, d: '2026-12-02', c: 1, t: 1, l: '2026-12-01', x: 1 });
+    state = { n: state.n + 1, recent: state.recent.concat(pick.card.sourceId) };
+  }
+  assert.equal(served.length, cards.length, '처음 보는 카드를 한 번씩 다 내고 멈춘다');
+  for (let i = 1; i < served.length; i++) assert.notEqual(served[i].sourceId, served[i - 1].sourceId);
+});
+
+test('출제: 졸업한 실수는 안 나오고, 카드가 없으면 null', () => {
   const { cards, ctx } = stream({ rankOf: () => 'graduated' });
   for (let n = 0; n < 10; n++) assert.notEqual(C.pickNext(cards, Object.assign({}, ctx, { n })).card.deck, 'mistake');
   assert.equal(C.pickNext([], ctx), null);
@@ -288,7 +303,7 @@ test('끝없는 출제: 졸업한 실수는 안 나오고, 카드가 없으면 n
 
 test('자유 연습: 주제 통독은 답변 순서대로, 실수 사냥은 카테고리 카드만', () => {
   const cards = C.buildCards(C.buildLibrary(docs()));
-  assert.deepEqual(C.topicRun(cards, 'bank').map((c) => c.sentenceId), ['bank-desc-01', 'bank-routine-01', 'bank-exp-01']);
+  assert.deepEqual(C.topicRun(cards, 'bank').map((c) => c.sentenceId), ['bank-desc-01', 'bank-routine-01', 'bank-exp-01', 'bank-exp-02']);
   assert.deepEqual(C.topicRun(cards, 'cafe').map((c) => c.sentenceId), ['cafe-desc-01', 'cafe-routine-01', 'cafe-comp-01']);
   const hunt = C.huntCards(cards, 'article');
   assert.ok(hunt.some((c) => c.id === 'article.an_umbrella#pick'));
@@ -300,4 +315,31 @@ test('연속 학습일', () => {
   assert.equal(C.streak(['2026-11-28', '2026-11-29', '2026-11-30'], '2026-11-30'), 3);
   assert.equal(C.streak(['2026-11-28', '2026-11-29'], '2026-11-30'), 2, '오늘 아직 안 했어도 어제까지는 이어진다');
   assert.equal(C.streak(['2026-11-27'], '2026-11-30'), 0);
+});
+
+test('Claude가 준 함정은 그 자리가 든 덩어리의 오답 보기가 되고, 그 자리는 쪼개지 않는다', () => {
+  const lib = C.buildLibrary(docs());
+  const card = C.buildCards(lib).find((c) => c.id === 'bank-exp-02#build');
+  const step = card.payload.steps.find((x) => x.answer === 'went to');
+  assert.ok(step, '함정 자리(went to)가 한 덩어리');
+  assert.deepEqual(step.options[0], { text: 'go to', tag: 'tense', mistakeId: 'tense.went_yesterday' });
+  assert.ok(card.payload.traps.includes('tense'));
+  assert.ok(C.huntCards(C.buildCards(lib), 'tense').some((c) => c.id === card.id), '시제 사냥에 들어간다');
+
+  const bad = structuredClone(sample);
+  bad.sentences[3].traps = [{ right: 'not in sentence', wrong: 'x' }, { right: 'went to', wrong: 'Went To' }];
+  assert.deepEqual(C.buildLibrary([{ id: 's', data: bad }]).sentences.get('bank-exp-02').traps, [], '문장에 없는 자리나 같은 말은 버린다');
+});
+
+test('주제 말하기: 마지막에 맞힌 문장만 모으고, 시간은 100% → 75% → 50%', () => {
+  const cards = C.buildCards(C.buildLibrary(docs()));
+  const states = new Map();
+  assert.equal(C.talkPlan(cards, states, 'bank').cards.length, 0);
+  for (const id of ['bank-desc-01', 'bank-routine-01', 'bank-exp-01']) states.set(C.keyOf(`${id}#build`), { s: 1, d: '2026-12-02', c: 1, t: 1, l: '2026-12-01' });
+  states.set(C.keyOf('bank-exp-02#build'), { s: 1, d: '2026-12-02', c: 0, t: 0, l: '2026-12-01', w: 1 });
+  const plan = C.talkPlan(cards, states, 'bank');
+  assert.deepEqual(plan.cards.map((c) => c.sentenceId), ['bank-desc-01', 'bank-routine-01', 'bank-exp-01'], '틀린 문장은 빠진다');
+  assert.ok(plan.seconds[0] >= 15);
+  assert.deepEqual(plan.seconds.slice(1), [Math.round(plan.seconds[0] * 0.75), Math.round(plan.seconds[0] * 0.5)]);
+  assert.deepEqual(C.talkTopics(cards, states).get('bank'), { total: 4, ready: 3 });
 });

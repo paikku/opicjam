@@ -19,9 +19,9 @@ Claude 음성 세션으로 하는 오픽 말하기 연습을 보조하는 개인
 ```bash
 node --test web/test/core.test.mjs   # 핵심 로직 테스트
 node web/build.mjs                   # web/src → web/dist/opicjam.html
-node web/test/preview.mjs            # 가짜 저장소 + 샘플 세션으로 폰 크기 화면 확인 (web/dist/shots)
+node web/test/preview.mjs            # 스크린샷 모듈: 샘플 세션으로 앱을 풀면서 화면마다 찍는다 (web/dist/shots/sheet.png)
 ```
 
-- `web/src/core.js` — 세션 JSON 병합, 카드 생성, 간격 복습, 실수 순위, 세션 구성 (순수 함수)
+- `web/src/core.js` — 세션 JSON 병합, 문장 조립 카드와 함정 생성, 간격 복습, 실수 순위, 출제 순서, 주제 말하기 계획 (순수 함수)
 - `web/src/app.js` — 화면과 저장소 연결
 - 게시: `web/dist/opicjam.html` 을 위 아티팩트 주소로 다시 게시한다. 선언하는 기능은 `db`, `tts`, `user`.

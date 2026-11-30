@@ -5,7 +5,6 @@ const OpicCore = (() => {
   const MAX_STAGE = 5;
   const RANKS = ['1', '2', '3', 'watch', 'graduated'];
   const COMBO_ORDER = ['self_intro', 'description', 'routine', 'experience', 'comparison', 'reason', 'roleplay', 'advanced'];
-  const DAILY_GOAL = 12;
   const TYPE_ORDER = { intro: 0, build: 1, pick_correct: 1, find_error: 2, cloze_choice: 3 };
 
   // ---------- 작은 도구 ----------
@@ -79,6 +78,10 @@ const OpicCore = (() => {
         orderSplit: splitOk ? split : null,
         note: isStr(s.note) ? norm(s.note) : null,
         mistakeIds: arr(s.mistake_ids).filter(isStr),
+        // Claude가 이 문장에 붙여 준 함정: 문장 속 right 자리를 wrong 으로 바꾼 오답 보기가 된다.
+        traps: arr(s.traps)
+          .filter((t) => t && isStr(t.right) && isStr(t.wrong) && norm(t.right).toLowerCase() !== norm(t.wrong).toLowerCase() && en.toLowerCase().includes(norm(t.right).toLowerCase()))
+          .map((t) => ({ right: norm(t.right), wrong: norm(t.wrong), category: isStr(t.category) ? t.category : 'other', mistakeId: isStr(t.mistake_id) ? t.mistake_id : null })),
         // 한 번 내 문장이 된 것은 새 테마 묶음에 다시 실려 와도 내 구문 덱에 남는다.
         deck: prev && prev.deck === 'mine' ? 'mine' : deck,
         sourceSession: no,
@@ -186,17 +189,18 @@ const OpicCore = (() => {
     return splitLong(words.slice(0, best)).concat(splitLong(words.slice(best)));
   }
 
-  // 문장을 앞에서부터 덩어리로 자른다. order_split이나 chunks가 있으면 그 경계를 지키고, 긴 조각은 더 나눈다.
+  // 문장을 앞에서부터 덩어리로 자른다. order_split이 있으면 그 경계를 지키고 긴 조각만 더 나눈다.
+  // 없으면 chunks와 함정 자리를 한 덩어리로 묶고(쪼개지 않는다), 나머지를 구 단위로 나눈다.
   function segmentSentence(s) {
     const words = s.en.split(' ');
     let segs = [];
     if (s.orderSplit) {
-      segs = s.orderSplit.map((part) => ({ w: part.split(' '), chunk: true }));
+      segs = s.orderSplit.map((part) => ({ w: part.split(' '), chunk: true, keep: false }));
     } else {
       const lower = words.map(stripTok);
       const owner = new Array(words.length).fill(-1);
-      s.chunks
-        .map((c, i) => ({ i, w: c.text.split(' ').map(stripTok) }))
+      arr(s.chunks).map((c) => c.text).concat(arr(s.traps).map((t) => t.right))
+        .map((text, i) => ({ i, w: text.split(' ').map(stripTok) }))
         .sort((x, y) => y.w.length - x.w.length)
         .forEach(({ i, w }) => {
           for (let at = 0; at + w.length <= words.length; at++) {
@@ -209,11 +213,11 @@ const OpicCore = (() => {
       for (let i = 0; i < words.length;) {
         let j = i;
         while (j < words.length && owner[j] === owner[i]) j++;
-        segs.push({ w: words.slice(i, j), chunk: owner[i] >= 0 });
+        segs.push({ w: words.slice(i, j), chunk: owner[i] >= 0, keep: owner[i] >= 0 });
         i = j;
       }
     }
-    segs = segs.flatMap((seg) => splitLong(seg.w).map((w) => ({ w, chunk: seg.chunk })));
+    segs = segs.flatMap((seg) => (seg.keep ? [seg] : splitLong(seg.w).map((w) => ({ w, chunk: seg.chunk }))));
     // 한 단어짜리 조각은 옆 덩어리에 붙인다.
     for (let i = 0; i < segs.length && segs.length > 1; i++) {
       if (segs[i].w.length > 1 || segs[i].chunk) continue;
@@ -317,12 +321,16 @@ const OpicCore = (() => {
         };
         const taken = new Set([answer.toLowerCase()]);
         const picked = [];
-        const add = (text, tag) => {
+        const add = (text, tag, mistakeId) => {
           const v = shape(text);
           if (!v || taken.has(v.toLowerCase()) || picked.length >= 3) return;
           taken.add(v.toLowerCase());
-          picked.push({ text: v, tag: tag || null });
+          picked.push({ text: v, tag: tag || null, mistakeId: mistakeId || null });
         };
+        for (const t of x.traps) {
+          const at = answer.toLowerCase().indexOf(t.right.toLowerCase());
+          if (at >= 0) add(answer.slice(0, at) + t.wrong + answer.slice(at + t.right.length), t.category, t.mistakeId);
+        }
         const nextWord = k === segs.length - 1 ? '' : segs[k + 1].split(' ')[0];
         const traps = trapVariants(answer, nextWord, prepTraps)
           .map((v) => ({ v, tie: hash(`${x.id}|${k}|${v.text}`) })).sort((p, q) => p.tie - q.tie).map((t) => t.v);
@@ -438,25 +446,26 @@ const OpicCore = (() => {
   }
 
   // ---------- 실수 순위 (5.3) ----------
-  // 순위 상태: { r: 순위, since: 그 순위가 된 날, w: 최근 틀린 날들 }
+  // 순위 상태: { r: 순위, since: 그 순위가 된 날, w: 최근 틀린 날들, ok: 그 뒤로 맞힌 날들 }
   function demote(rank, n) {
     const order = ['1', '2', '3', 'watch'];
     const i = order.indexOf(rank);
     return i < 0 ? rank : order[Math.min(order.length - 1, i + n)];
   }
 
-  function effectiveRank(mistake, rs, studyDays, today) {
-    // 세션 JSON이 앱 기록보다 나중이면 JSON의 순위가 기준이다.
-    const useApp = rs && isStr(rs.since) && rs.since >= mistake.date && RANKS.includes(rs.r);
-    const base = useApp ? rs.r : mistake.rank;
-    const since = useApp ? rs.since : mistake.date;
-    if (base === 'graduated') return 'graduated';
-    const quiet = studyDays.filter((d) => d > since && d <= today).length;
-    return demote(base, Math.floor(quiet / 3)); // 세 학습일 연속 안 틀리면 한 단계 내림
+  const appRank = (mistake, rs) => !!rs && isStr(rs.since) && rs.since >= mistake.date && RANKS.includes(rs.r);
+
+  // 세션 JSON이 앱 기록보다 나중이면 JSON의 순위가 기준이다.
+  // 그 뒤로 '맞힌 날'(함정을 피했거나 실수 카드를 맞힌 날)이 사흘 쌓일 때마다 한 단계 내린다.
+  function effectiveRank(mistake, rs) {
+    if (!appRank(mistake, rs)) return mistake.rank;
+    if (rs.r === 'graduated') return 'graduated';
+    const okDays = new Set(arr(rs.ok).filter((d) => d > rs.since)).size;
+    return demote(rs.r, Math.floor(okDays / 3));
   }
 
   function rankAfterWrong(mistake, rs, studyDays, today) {
-    const cur = effectiveRank(mistake, rs, studyDays, today);
+    const cur = effectiveRank(mistake, rs);
     const w = arr(rs && rs.w).concat(today).slice(-6);
     const days = [...new Set(studyDays.concat(today))].sort();
     const windowStart = days[Math.max(0, days.length - 3)];
@@ -464,86 +473,79 @@ const OpicCore = (() => {
     let r = cur;
     if (cur === 'graduated') r = '2'; // 졸업 후 다시 틀리면 2순위
     else if (recent >= 2) r = '1'; // 최근 세 학습일 안에 두 번 → 1순위
-    return { r, since: today, w };
+    return { r, since: today, w, ok: [] };
   }
 
-  // ---------- 끝없는 출제 ----------
-  // 다섯 장마다 실수 2 · 내 구문 2 · 새 테마 1 의 비율로 낸다. 해당 덱에 낼 것이 없으면 다른 덱에서 채운다.
-  const SLOTS = ['mistake', 'mine', 'mistake', 'new', 'mine'];
-  const RANK_BONUS = [6, 4, 2, 1, 0];
+  function rankAfterRight(mistake, rs, today) {
+    const base = appRank(mistake, rs) ? rs : { r: mistake.rank, since: mistake.date, w: [], ok: [] };
+    return { r: base.r, since: base.since, w: arr(base.w), ok: [...new Set(arr(base.ok).concat(today))].slice(-12) };
+  }
 
+  // ---------- 출제 ----------
+  // 순서: 방금 틀린 카드(열 장 뒤 한 번) → 복습일이 된 카드 → 처음 보는 카드.
+  // 복습일이 안 된 카드를 다시 내지는 않는다. 같은 날의 재탕은 남는 게 적다.
+  // 다섯 장마다 실수 2 · 내 구문 2 · 새 테마 1 의 비율이고, 그 덱에 낼 것이 없으면 다른 덱에서 채운다.
+  const SLOTS = ['mistake', 'mine', 'mistake', 'new', 'mine'];
   const streamGroup = (card, st) => deckOf(card, st);
 
-  // ctx: { today, states, rankOf(mistakeId), n: 이번에 낸 장수,
-  //        recent: 최근에 낸 sourceId들, reask: [{ id, at }], shown: Map(카드 id → 이번에 낸 횟수),
-  //        lastTopic, linked: 1~2순위 실수와 엮인 문장 id Set, rand }
-  // 돌려주는 값: { card, reason: 'again' | 'due' | 'fresh' | 'ahead' } 또는 카드가 하나도 없으면 null
-  function pickNext(cards, ctx) {
-    const today = ctx.today;
-    const n = ctx.n || 0;
-    const rand = ctx.rand || Math.random;
-    const states = ctx.states;
-    const byId = new Map(cards.map((c) => [c.id, c]));
-
-    // 1) 방금 틀린 카드는 몇 장 뒤에 다시 낸다.
-    const again = arr(ctx.reask).filter((r) => r.at <= n && byId.has(r.id)).sort((a, b) => a.at - b.at)[0];
-    if (again) return { card: byId.get(again.id), reason: 'again' };
-
-    const sourceCount = new Set(cards.map((c) => c.sourceId)).size;
-    const span = Math.min(6, Math.floor(sourceCount / 2));
-    const recent = new Set(span ? arr(ctx.recent).slice(-span) : []);
+  function streamPool(cards, ctx) {
     const waiting = new Set(arr(ctx.reask).map((r) => r.id));
     const linked = ctx.linked || new Set();
-    const shown = ctx.shown || new Map();
-    const weekAgo = addDays(today, -7);
-    const rankIdxOf = (c) => Math.max(0, RANKS.indexOf(ctx.rankOf(c.mistakeId)));
-
-    const groups = { mistake: [], mine: [], new: [] };
+    const graduated = RANKS.indexOf('graduated');
+    const pool = [];
     for (const c of cards) {
-      if (recent.has(c.sourceId) || waiting.has(c.id)) continue;
-      const st = states.get(c.key);
+      if (waiting.has(c.id)) continue;
+      const st = ctx.states.get(c.key);
       if (st && st.g === 1) continue;
-      const group = streamGroup(c, st);
-      const rIdx = group === 'mistake' ? rankIdxOf(c) : 0;
-      if (c.deck === 'mistake' && rIdx === RANKS.indexOf('graduated')) continue;
-
-      let tier;
-      let sort;
-      if (isDue(st, today)) {
-        tier = 0; // 복습일이 된 카드: 순위 높은 실수, 오래 밀린 것부터
-        sort = rIdx * 1e9 + Number(st.d.replace(/-/g, ''));
+      const group = deckOf(c, st);
+      const rIdx = c.deck === 'mistake' ? Math.max(0, RANKS.indexOf(ctx.rankOf(c.mistakeId))) : 0;
+      if (c.deck === 'mistake' && rIdx === graduated) continue;
+      if (isDue(st, ctx.today)) {
+        pool.push({ c, group, tier: 0, sort: rIdx * 1e9 + Number(st.d.replace(/-/g, '')) }); // 순위 높은 실수, 오래 밀린 것부터
       } else if (!isSeen(st)) {
-                tier = 1; // 처음 보는 카드
-        sort = c.deck === 'new'
-          ? c.order * 10 + (TYPE_ORDER[c.type] || 0)
-          : rIdx * 1e10 + (linked.has(c.sentenceId) ? 0 : 5e9) + (hash(c.id + today) % 4e9);
-      } else {
-        if (c.type === 'intro') continue;
-        tier = 2; // 미리 연습: 약한 카드부터. 이번에 이미 낸 카드는 뒤로 민다.
-        const weakness = (st.w || 0) * 2 + (MAX_STAGE - (st.s || 0)) + (st.lw && st.lw >= weekAgo ? 4 : 0) + RANK_BONUS[rIdx] * (group === 'mistake' ? 1 : 0);
-        sort = (shown.get(c.id) || 0) * 100 - weakness - rand() * 2;
+        const sort = c.deck === 'new'
+          ? c.order * 10 + (TYPE_ORDER[c.type] || 0) // 새 테마는 들어온 순서대로
+          : rIdx * 1e10 + (linked.has(c.sentenceId) ? 0 : 5e9) + (hash(c.id + ctx.today) % 4e9);
+        pool.push({ c, group, tier: 1, sort });
       }
-      groups[group].push({ c, tier, sort });
     }
+    return pool;
+  }
 
-    const want = SLOTS[n % SLOTS.length];
-    for (const g of [want, 'mistake', 'mine', 'new']) {
-      const list = groups[g];
+  // 오늘 남은 양: { due: 복습할 카드, fresh: 처음 보는 카드 }
+  function streamCounts(cards, ctx) {
+    const pool = streamPool(cards, Object.assign({}, ctx, { reask: [] }));
+    return { due: pool.filter((x) => x.tier === 0).length, fresh: pool.filter((x) => x.tier === 1).length };
+  }
+
+  // ctx: { today, states, rankOf(mistakeId), n: 이번에 낸 장수, recent: 최근에 낸 sourceId들,
+  //        reask: [{ id, at }], lastTopic, linked: 1~2순위 실수와 엮인 문장 id Set }
+  // 돌려주는 값: { card, reason: 'again' | 'due' | 'fresh' } 또는 낼 카드가 없으면 null
+  function pickNext(cards, ctx) {
+    const n = ctx.n || 0;
+    const byId = new Map(cards.map((c) => [c.id, c]));
+    const reask = arr(ctx.reask).filter((r) => byId.has(r.id)).sort((a, b) => a.at - b.at);
+    if (reask.length && reask[0].at <= n) return { card: byId.get(reask[0].id), reason: 'again' };
+
+    const pool = streamPool(cards, ctx);
+    if (!pool.length) return reask.length ? { card: byId.get(reask[0].id), reason: 'again' } : null;
+
+    const tier = pool.some((x) => x.tier === 0) ? 0 : 1;
+    let cands = pool.filter((x) => x.tier === tier);
+    const span = Math.min(6, Math.floor(new Set(cards.map((c) => c.sourceId)).size / 2));
+    const recent = arr(ctx.recent).slice(-span || arr(ctx.recent).length);
+    const apart = cands.filter((x) => !(span && recent.includes(x.c.sourceId)));
+    const notLast = cands.filter((x) => x.c.sourceId !== arr(ctx.recent).slice(-1)[0]);
+    cands = apart.length ? apart : notLast.length ? notLast : cands;
+
+    for (const g of [SLOTS[n % SLOTS.length], 'mistake', 'mine', 'new']) {
+      const list = cands.filter((x) => x.group === g).sort((a, b) => a.sort - b.sort);
       if (!list.length) continue;
-      list.sort((a, b) => a.tier - b.tier || a.sort - b.sort);
-      const best = list[0];
-      const other = list.slice(0, 6).find((x) => x.tier === best.tier && x.c.topic !== ctx.lastTopic);
-      const pick = best.c.topic === ctx.lastTopic && other ? other : best;
-      return { card: pick.c, reason: ['due', 'fresh', 'ahead'][pick.tier] };
+      const other = list.slice(0, 6).find((x) => x.c.topic !== ctx.lastTopic);
+      const pick = list[0].c.topic === ctx.lastTopic && other ? other : list[0];
+      return { card: pick.c, reason: tier === 0 ? 'due' : 'fresh' };
     }
-
-    // 카드가 아주 적어서 전부 '방금 낸 것'일 때: 직전 카드만 피해서 아무거나.
-    const last = arr(ctx.recent).slice(-1)[0];
-    const rest = cards.filter((c) => !(c.type === 'intro' && isSeen(states.get(c.key))));
-    if (!rest.length) return null;
-    const notLast = rest.filter((c) => c.sourceId !== last);
-    const pool = notLast.length ? notLast : rest;
-    return { card: pool[Math.floor(rand() * pool.length)], reason: 'ahead' };
+    return null;
   }
 
   // ---------- 자유 연습 ----------
@@ -553,6 +555,30 @@ const OpicCore = (() => {
       return i < 0 ? COMBO_ORDER.length : i;
     };
     return cards.filter((c) => c.type === 'build' && c.topic === topic).sort((a, b) => ord(a) - ord(b) || a.order - b.order);
+  }
+
+  // 주제 말하기: 이미 맞히는 문장(마지막 답이 정답)만 모아, 같은 답변을 시간을 줄여 가며 세 번 말한다.
+  const TALK_MIN = 3;
+  const talkReady = (card, states) => {
+    const st = states.get(card.key);
+    return !!st && (st.c || 0) >= 1;
+  };
+  function talkTopics(cards, states) {
+    const out = new Map();
+    for (const c of cards) {
+      if (c.type !== 'build') continue;
+      const row = out.get(c.topic) || { total: 0, ready: 0 };
+      row.total += 1;
+      if (talkReady(c, states)) row.ready += 1;
+      out.set(c.topic, row);
+    }
+    return out;
+  }
+  function talkPlan(cards, states, topic) {
+    const list = topicRun(cards, topic).filter((c) => talkReady(c, states)).slice(0, 8);
+    const words = list.reduce((sum, c) => sum + c.payload.en.split(' ').length, 0);
+    const base = Math.max(15, Math.round(words * 0.6 + list.length * 2)); // 분당 100단어쯤 + 문장 사이 숨
+    return { cards: list, seconds: [base, Math.round(base * 0.75), Math.round(base * 0.5)] };
   }
 
   function huntCards(cards, category) {
@@ -590,12 +616,12 @@ const OpicCore = (() => {
   }
 
   return {
-    INTERVALS, MAX_STAGE, RANKS, COMBO_ORDER, DAILY_GOAL,
+    INTERVALS, MAX_STAGE, RANKS, COMBO_ORDER,
     keyOf, addDays, localDate, norm, stripTok,
     validateFile, buildLibrary, buildCards, segmentSentence, trapVariants,
     isSeen, isDue, deckOf, intervalFor, applyAnswer,
-    effectiveRank, rankAfterWrong, demote,
-    pickNext, streamGroup, topicRun, huntCards, shuffle,
+    effectiveRank, rankAfterWrong, rankAfterRight, demote,
+    pickNext, streamCounts, streamGroup, topicRun, huntCards, talkTopics, talkPlan, TALK_MIN, shuffle,
     streak, dueCount,
   };
 })();

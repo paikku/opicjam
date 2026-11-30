@@ -1,6 +1,14 @@
 {
   "schema_version": 1,
-  "session": { "no": 35, "date": "2026-11-28", "topics": ["bank", "cafe"], "next_start": "gym 루틴 말해 보기" },
+  "session": {
+    "no": 35,
+    "date": "2026-11-28",
+    "topics": [
+      "bank",
+      "cafe"
+    ],
+    "next_start": "gym 루틴 말해 보기"
+  },
   "sentences": [
     {
       "id": "bank-desc-01",
@@ -8,8 +16,20 @@
       "en": "I made a rule to go to the bank once a month.",
       "topic": "bank",
       "combo_type": "description",
-      "chunks": [ { "text": "made a rule to", "reusable": true }, { "text": "once a month" } ],
-      "order_split": ["I made a rule to", "go to the bank", "once a month."],
+      "chunks": [
+        {
+          "text": "made a rule to",
+          "reusable": true
+        },
+        {
+          "text": "once a month"
+        }
+      ],
+      "order_split": [
+        "I made a rule to",
+        "go to the bank",
+        "once a month."
+      ],
       "note": "rule 앞에 a"
     },
     {
@@ -18,7 +38,15 @@
       "en": "I usually stop by during my lunch break.",
       "topic": "bank",
       "combo_type": "routine",
-      "chunks": [ { "text": "stop by", "reusable": true }, { "text": "during my lunch break" } ]
+      "chunks": [
+        {
+          "text": "stop by",
+          "reusable": true
+        },
+        {
+          "text": "during my lunch break"
+        }
+      ]
     },
     {
       "id": "bank-exp-01",
@@ -26,8 +54,42 @@
       "en": "One time I walked in soaking wet because I didn't have an umbrella.",
       "topic": "bank",
       "combo_type": "experience",
-      "chunks": [ { "text": "soaking wet" }, { "text": "One time" , "reusable": true } ],
-      "mistake_ids": ["article.an_umbrella"]
+      "chunks": [
+        {
+          "text": "soaking wet"
+        },
+        {
+          "text": "One time",
+          "reusable": true
+        }
+      ],
+      "mistake_ids": [
+        "article.an_umbrella"
+      ]
+    },
+    {
+      "id": "bank-exp-02",
+      "ko": "어제는 퇴근하고 은행에 갔어요.",
+      "en": "Yesterday I went to the bank after work.",
+      "topic": "bank",
+      "combo_type": "experience",
+      "chunks": [
+        {
+          "text": "after work",
+          "reusable": true
+        }
+      ],
+      "traps": [
+        {
+          "right": "went to",
+          "wrong": "go to",
+          "category": "tense",
+          "mistake_id": "tense.went_yesterday"
+        }
+      ],
+      "mistake_ids": [
+        "tense.went_yesterday"
+      ]
     },
     {
       "id": "cafe-desc-01",
@@ -35,7 +97,12 @@
       "en": "There is a quiet cafe near my place.",
       "topic": "cafe",
       "combo_type": "description",
-      "chunks": [ { "text": "near my place", "reusable": true } ]
+      "chunks": [
+        {
+          "text": "near my place",
+          "reusable": true
+        }
+      ]
     },
     {
       "id": "cafe-comp-01",
@@ -43,8 +110,20 @@
       "en": "Compared to the past, cafes these days are much more spacious.",
       "topic": "cafe",
       "combo_type": "comparison",
-      "chunks": [ { "text": "Compared to the past", "reusable": true }, { "text": "much more spacious" } ],
-      "order_split": ["Compared to the past,", "cafes these days", "are much more spacious."]
+      "chunks": [
+        {
+          "text": "Compared to the past",
+          "reusable": true
+        },
+        {
+          "text": "much more spacious"
+        }
+      ],
+      "order_split": [
+        "Compared to the past,",
+        "cafes these days",
+        "are much more spacious."
+      ]
     },
     {
       "id": "cafe-routine-01",
@@ -52,7 +131,15 @@
       "en": "It's a great way to clear my head.",
       "topic": "cafe",
       "combo_type": "routine",
-      "chunks": [ { "text": "It's a great way to", "reusable": true }, { "text": "clear my head" } ]
+      "chunks": [
+        {
+          "text": "It's a great way to",
+          "reusable": true
+        },
+        {
+          "text": "clear my head"
+        }
+      ]
     }
   ],
   "mistakes": [
@@ -62,9 +149,21 @@
       "rank": "1",
       "wrong": "I didn't have umbrella.",
       "right": "I didn't have an umbrella.",
-      "cloze": { "text": "I didn't have ___ umbrella.", "answer": "an", "options": ["a", "an", "the", "(없음)"] },
+      "cloze": {
+        "text": "I didn't have ___ umbrella.",
+        "answer": "an",
+        "options": [
+          "a",
+          "an",
+          "the",
+          "(없음)"
+        ]
+      },
       "note": "셀 수 있는 것 하나 → a/an",
-      "seen_sessions": [12, 35]
+      "seen_sessions": [
+        12,
+        35
+      ]
     },
     {
       "id": "tense.went_yesterday",
@@ -74,7 +173,9 @@
       "right": "I went to the bank yesterday.",
       "error_token": "go",
       "note": "yesterday → went",
-      "seen_sessions": [35]
+      "seen_sessions": [
+        35
+      ]
     },
     {
       "id": "preposition.on_weekends",
@@ -83,8 +184,18 @@
       "wrong": "I go there in weekends.",
       "right": "I go there on weekends.",
       "error_token": "in",
-      "cloze": { "text": "I go there ___ weekends.", "answer": "on", "options": ["in", "on", "at"] },
-      "seen_sessions": [20]
+      "cloze": {
+        "text": "I go there ___ weekends.",
+        "answer": "on",
+        "options": [
+          "in",
+          "on",
+          "at"
+        ]
+      },
+      "seen_sessions": [
+        20
+      ]
     },
     {
       "id": "pronunciation.schedule",
@@ -101,8 +212,20 @@
     "combo_type": "routine",
     "new_word_count": 6,
     "expressions": [
-      { "id": "gym-ex-01", "chunk": "work out", "ko": "운동하다", "example_en": "I usually work out after work.", "example_ko": "보통 퇴근하고 운동해요." },
-      { "id": "gym-ex-02", "chunk": "stay in shape", "ko": "몸매를 유지하다", "example_en": "I try to stay in shape.", "example_ko": "몸매를 유지하려고 해요." }
+      {
+        "id": "gym-ex-01",
+        "chunk": "work out",
+        "ko": "운동하다",
+        "example_en": "I usually work out after work.",
+        "example_ko": "보통 퇴근하고 운동해요."
+      },
+      {
+        "id": "gym-ex-02",
+        "chunk": "stay in shape",
+        "ko": "몸매를 유지하다",
+        "example_en": "I try to stay in shape.",
+        "example_ko": "몸매를 유지하려고 해요."
+      }
     ],
     "sentences": [
       {
@@ -111,7 +234,15 @@
         "en": "I usually work out after work.",
         "topic": "gym",
         "combo_type": "routine",
-        "chunks": [ { "text": "work out" }, { "text": "after work", "reusable": true } ]
+        "chunks": [
+          {
+            "text": "work out"
+          },
+          {
+            "text": "after work",
+            "reusable": true
+          }
+        ]
       },
       {
         "id": "gym-routine-02",
@@ -119,9 +250,23 @@
         "en": "It's a great way to stay in shape.",
         "topic": "gym",
         "combo_type": "routine",
-        "chunks": [ { "text": "It's a great way to", "reusable": true }, { "text": "stay in shape" } ]
+        "chunks": [
+          {
+            "text": "It's a great way to",
+            "reusable": true
+          },
+          {
+            "text": "stay in shape"
+          }
+        ]
       }
     ]
   },
-  "coverage": [ { "topic": "cafe", "combo_type": "comparison", "status": "done" } ]
+  "coverage": [
+    {
+      "topic": "cafe",
+      "combo_type": "comparison",
+      "status": "done"
+    }
+  ]
 }
