@@ -35,6 +35,11 @@
     return el;
   }
 
+  // append와 같지만 null·false는 건너뛴다 (append는 null을 글자 'null'로 찍는다).
+  function put(el, ...kids) {
+    el.append(...kids.flat(3).filter((k) => k != null && k !== false));
+  }
+
   const ICONS = {
     speaker: 'M4 9v6h4l5 4V5L8 9H4zm12.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4z',
     close: 'M6.4 5 5 6.4 10.6 12 5 17.6 6.4 19 12 13.4 17.6 19 19 17.6 13.4 12 19 6.4 17.6 5 12 10.6z',
@@ -483,7 +488,7 @@
     wrap.append(body, controls);
 
     const feedback = (ok, sentence, note) => {
-      body.append(h('div', { class: `verdict ${ok ? 'is-ok' : 'is-bad'}` },
+      put(body, h('div', { class: `verdict ${ok ? 'is-ok' : 'is-bad'}` },
         h('p', { class: 'verdict-word' }, ok ? '맞았습니다' : '틀렸습니다'),
         h('div', { class: 'answer-line' }, h('p', { class: 'en' }, sentence), speakButton(sentence)),
         note ? h('p', { class: 'note' }, note) : null));
@@ -491,16 +496,16 @@
     };
 
     if (card.type === 'intro') {
-      body.append(
+      put(body, 
         h('p', { class: 'prompt-en' }, p.chunk), h('p', { class: 'prompt-ko' }, p.ko),
         p.exampleEn ? h('div', { class: 'answer-line' }, h('p', { class: 'en' }, p.exampleEn), speakButton(p.exampleEn)) : null,
         p.exampleKo ? h('p', { class: 'muted' }, p.exampleKo) : null);
       controls.append(h('button', { type: 'button', class: 'btn btn-primary', onclick: () => { answer('seen'); nextCard(); } }, '다음'));
     } else if (card.type === 'build') {
       const steps = p.steps;
-      body.append(h('p', { class: 'prompt-ko big' }, p.ko));
+      put(body, h('p', { class: 'prompt-ko big' }, p.ko));
       if (run.step === 'preview') {
-        body.append(h('div', { class: 'answer-line' }, h('p', { class: 'en' }, p.en), speakButton(p.en)), p.note ? h('p', { class: 'note' }, p.note) : null,
+        put(body, h('div', { class: 'answer-line' }, h('p', { class: 'en' }, p.en), speakButton(p.en)), p.note ? h('p', { class: 'note' }, p.note) : null,
           h('p', { class: 'muted small' }, '처음 보는 문장입니다. 소리 내어 한 번 읽고 넘어가세요. 다음부터는 직접 조립합니다.'));
         controls.append(h('button', { type: 'button', class: 'btn btn-primary', onclick: () => { answer('seen'); nextCard(); } }, '다음'));
       } else {
@@ -516,7 +521,7 @@
             line.append(h('span', { class: `slot${i === k ? ' is-now' : ''}`, style: `width:${Math.max(2.4, st.answer.length * 0.5).toFixed(1)}em` }), ' ');
           }
         });
-        body.append(line);
+        put(body, line);
         if (!done) {
           controls.append(h('div', { class: 'choices' }, run.ui.options[k].map((opt) =>
             h('button', { type: 'button', class: 'btn', onclick: () => {
@@ -533,10 +538,10 @@
         }
       }
     } else if (card.type === 'cloze_choice') {
-      if (p.ko) body.append(h('p', { class: 'prompt-ko' }, p.ko));
+      if (p.ko) put(body, h('p', { class: 'prompt-ko' }, p.ko));
       const [before, after] = p.text.split('___');
       const done = run.step === 'feedback';
-      body.append(h('p', { class: 'prompt-en' }, before, h('span', { class: `blank${done ? ' is-filled' : ''}` }, done ? p.answer : ''), after));
+      put(body, h('p', { class: 'prompt-en' }, before, h('span', { class: `blank${done ? ' is-filled' : ''}` }, done ? p.answer : ''), after));
       if (!done) {
         controls.append(h('div', { class: 'choices' }, run.ui.options.map((opt) =>
           h('button', { type: 'button', class: 'btn', onclick: () => {
@@ -547,12 +552,12 @@
             render();
           } }, opt))));
       } else {
-        if (run.lastCorrect === false) body.append(h('p', { class: 'muted small' }, `고른 답: ${run.ui.chosen}`));
+        if (run.lastCorrect === false) put(body, h('p', { class: 'muted small' }, `고른 답: ${run.ui.chosen}`));
         feedback(run.lastCorrect, p.en || p.text.replace('___', p.answer), p.note);
       }
     } else if (card.type === 'pick_correct') {
       const done = run.step === 'feedback';
-      body.append(h('p', { class: 'prompt-ko' }, '맞는 문장을 고르세요.'));
+      put(body, h('p', { class: 'prompt-ko' }, '맞는 문장을 고르세요.'));
       if (!done) {
         controls.append(h('div', { class: 'choices' }, run.ui.sides.map((side) =>
           h('button', { type: 'button', class: 'btn btn-sentence', onclick: () => {
@@ -561,13 +566,13 @@
             render();
           } }, p[side]))));
       } else {
-        body.append(h('p', { class: 'struck' }, p.wrong));
+        put(body, h('p', { class: 'struck' }, p.wrong));
         feedback(run.lastCorrect, p.right, p.note);
       }
     } else if (card.type === 'find_error') {
       const done = run.step === 'feedback';
-      body.append(h('p', { class: 'prompt-ko' }, '틀린 단어를 탭하세요.'));
-      body.append(h('div', { class: 'tokens' }, p.tokens.map((tok, i) => {
+      put(body, h('p', { class: 'prompt-ko' }, '틀린 단어를 탭하세요.'));
+      put(body, h('div', { class: 'tokens' }, p.tokens.map((tok, i) => {
         const cls = done ? (p.errorIdx.includes(i) ? ' is-error' : run.ui.tapped === i ? ' is-miss' : '') : '';
         return h('button', { type: 'button', class: `token${cls}`, disabled: done, onclick: () => {
           run.ui.tapped = i;
@@ -589,15 +594,15 @@
       h('p', { class: 'eyebrow' }, r.title),
       h('p', { class: 'hero-count' }, `${r.answered}장`, h('span', { class: 'hero-sub' }, ` 풀었습니다 · 정답 ${r.right}`)));
     if (r.wrong.length) {
-      body.append(h('h2', null, r.wrongTotal > r.wrong.length ? `틀린 것 ${r.wrongTotal}개 중 3개` : '틀린 것'));
-      body.append(h('ul', { class: 'plain wrong-list' }, r.wrong.map((card) => {
+      put(body, h('h2', null, r.wrongTotal > r.wrong.length ? `틀린 것 ${r.wrongTotal}개 중 3개` : '틀린 것'));
+      put(body, h('ul', { class: 'plain wrong-list' }, r.wrong.map((card) => {
         const sentence = card.payload.en || card.payload.right;
         return h('li', null, h('div', { class: 'answer-line' }, h('p', { class: 'en' }, sentence), speakButton(sentence)),
           card.payload.note ? h('p', { class: 'note' }, card.payload.note) : null);
       })));
-      body.append(h('p', { class: 'muted small' }, '틀린 카드는 학습 탭에서 다시 나옵니다.'));
+      put(body, h('p', { class: 'muted small' }, '틀린 카드는 학습 탭에서 다시 나옵니다.'));
     } else {
-      body.append(h('p', { class: 'muted' }, '틀린 카드가 없습니다.'));
+      put(body, h('p', { class: 'muted' }, '틀린 카드가 없습니다.'));
     }
     page.append(body, h('footer', { class: 'controls' },
       h('button', { type: 'button', class: 'btn btn-primary', onclick: () => { S.view = 'study'; S.result = null; ensureStream(); render(); } }, '학습으로')));

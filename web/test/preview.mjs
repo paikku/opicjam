@@ -1,5 +1,6 @@
-// 로컬 확인용: 가짜 저장소에 샘플 세션을 넣고 폰 크기 브라우저로 한 바퀴 돈다.
-//   node web/build.mjs && node web/test/preview.mjs <스크린샷 폴더>
+// 스크린샷 모듈: 가짜 저장소에 샘플 세션을 넣고 폰 크기 브라우저로 한 바퀴 돌면서 화면마다 찍는다.
+//   node web/build.mjs && node web/test/preview.mjs [스크린샷 폴더]
+// 결과: 화면별 PNG와, 전부를 설명과 함께 한 장에 모은 sheet.png (사용자에게 보여 주는 용도).
 import { createRequire } from 'node:module';
 import { readFileSync, mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -50,7 +51,7 @@ function mockClaude(seed) {
 const browser = await chromium.launch();
 const errors = [];
 async function open(colorScheme, seed) {
-  const ctx = await browser.newContext({ viewport: { width: 412, height: 915 }, deviceScaleFactor: 1, colorScheme });
+  const ctx = await browser.newContext({ viewport: { width: 412, height: 915 }, deviceScaleFactor: 2, colorScheme });
   const page = await ctx.newPage();
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   page.on('pageerror', (e) => errors.push(String(e)));
@@ -58,7 +59,34 @@ async function open(colorScheme, seed) {
   await page.goto(pageUrl);
   return page;
 }
-const shot = (page, name) => page.screenshot({ path: `${outDir}/${name}.png` });
+const CAPTIONS = {
+  '00-empty': '카드가 없을 때',
+  '01-first-card': '앱을 열면 바로 첫 문제',
+  'build-ask': '문장 조립: 시작 (전부 빈칸)',
+  'build-mid': '문장 조립: 채우는 중',
+  'build-slip': '문장 조립: 틀린 자리 표시',
+  'build-feedback': '문장 조립: 끝난 뒤',
+  pick: '실수: 둘 중 맞는 것',
+  'pick-feedback': '실수: 둘 중 맞는 것 (답 확인)',
+  find: '실수: 틀린 곳 탭하기',
+  'find-feedback': '실수: 틀린 곳 탭하기 (답 확인)',
+  cloze: '실수: 빈칸 고르기',
+  'cloze-feedback': '실수: 빈칸 고르기 (답 확인)',
+  intro: '새 테마: 표현 익히기',
+  preview: '새 테마: 문장 첫 만남',
+  '03-after-60': '60장 푼 뒤 (필수 끝, 계속 이어짐)',
+  '04-pick': '골라서 탭',
+  '05-topic-result': '주제 통독 결과',
+  '06-sentences': '문장 탭',
+  '07-mistakes': '실수 탭',
+  '08-dark': '어두운 화면',
+};
+const taken = [];
+async function shot(page, name) {
+  await page.screenshot({ path: `${outDir}/${name}.png` });
+  const key = name.replace(/^02-\d+-/, '');
+  taken.push({ file: `${name}.png`, caption: CAPTIONS[key] || CAPTIONS[name] || name });
+}
 
 // 1) 빈 저장소
 let page = await open('light', {});
@@ -115,9 +143,25 @@ page = await open('dark', { 'sessions/s035': sample, ...Object.fromEntries(Objec
 await page.waitForSelector('.study .card');
 await shot(page, '08-dark');
 
+// 전부를 한 장에 모은다
+{
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 });
+  const sheet = await ctx.newPage();
+  const cells = taken.map((t, i) => `<figure><img src="${t.file}"><figcaption><b>${i + 1}</b> ${t.caption}</figcaption></figure>`).join('');
+  await sheet.goto(new URL(`file://${outDir}/`).href).catch(() => {});
+  await sheet.setContent(`<base href="file://${outDir}/"><style>
+    body{margin:0;padding:24px;background:#e9edf2;font:15px/1.4 system-ui,sans-serif;color:#151d2a}
+    main{display:grid;grid-template-columns:repeat(5,1fr);gap:20px}
+    figure{margin:0} img{width:100%;display:block;border-radius:14px;box-shadow:0 1px 4px rgba(0,0,0,.18)}
+    figcaption{margin-top:8px} b{display:inline-block;min-width:1.5em;height:1.5em;line-height:1.5em;text-align:center;border-radius:50%;background:#151d2a;color:#fff;font-size:12px;margin-right:4px}
+  </style><main>${cells}</main>`, { waitUntil: 'load' });
+  await sheet.screenshot({ path: `${outDir}/sheet.png`, fullPage: true });
+}
+
 await browser.close();
 const day = Object.entries(dump).find(([k]) => k.startsWith('days/'));
 console.log(JSON.stringify({
+  sheet: `${outDir}/sheet.png`, shots: taken.length,
   cardKinds: [...seen].sort(), reasons: [...reasons].sort(), answered, statLine, scrollWidth: widest,
   docs: Object.keys(dump), day: day && day[1],
   stateSample: Object.entries(dump['state/t_bank']?.cards || {}).slice(0, 2),
