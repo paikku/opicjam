@@ -65,88 +65,61 @@ let page = await open('light', {});
 await page.waitForSelector('.empty');
 await shot(page, '00-empty');
 
-// 2) 샘플 세션으로 필수 한 바퀴
+// 2) 샘플 세션: 열자마자 문제가 나오고, 60장을 이어서 푼다
 page = await open('light', { 'sessions/s035': sample });
-await page.waitForSelector('.hero');
-await shot(page, '01-home');
-await page.getByRole('button', { name: '오늘 학습 시작' }).click();
+await page.waitForSelector('.study .card');
+await shot(page, '01-first-card');
 
 const seen = new Set();
-let steps = 0;
-while (!(await page.locator('.study .hero-count').count()) && steps++ < 80) {
+const reasons = new Set();
+let answered = 0;
+for (let i = 0; i < 400 && answered < 60; i++) {
   const kind = await page.evaluate(() => {
-    const q = (s) => document.querySelector(s);
-    if (q('.triple')) return 'recall-rate';
-    if (q('.tokens .token:not([disabled])')) return 'find';
-    if (q('.placed')) return q('.choices') ? 'order' : 'order-done';
-    if (q('.choices .btn-sentence')) return 'pick';
-    if (q('.choices')) return 'cloze';
-    if (q('.verdict')) return 'feedback';
-    return [...document.querySelectorAll('.controls .btn')].map((b) => b.textContent).join('|');
+    const q = (sel) => document.querySelector(sel);
+    const feedback = q('.verdict') ? '-feedback' : '';
+    if (q('.assembly')) return `build${feedback || (q('.assembly .seg.is-fixed') ? '-slip' : q('.assembly .seg') ? '-mid' : '-ask')}`;
+    if (q('.tokens')) return `find${feedback}`;
+    if (q('.struck') || q('.btn-sentence')) return `pick${feedback}`;
+    if (q('.prompt-en .blank')) return `cloze${feedback}`;
+    return q('.muted.small') ? 'preview' : 'intro';
   });
-  if (!seen.has(kind)) { seen.add(kind); await shot(page, `02-card-${String(seen.size).padStart(2, '0')}-${kind.replace(/[^a-z-]/g, '') || 'step'}`); }
-  if (kind === 'recall-rate') await page.locator('.triple .btn').nth(steps % 3).click();
-  else if (kind === 'find') await page.locator('.tokens .token').nth(1).click();
-  else if (kind === 'order' || kind === 'pick' || kind === 'cloze') await page.locator('.choices .btn').first().click();
+  reasons.add(await page.locator('.card .eyebrow').innerText());
+  if (!seen.has(kind)) { seen.add(kind); await shot(page, `02-${String(seen.size).padStart(2, '0')}-${kind}`); }
+  if (kind === 'find') await page.locator('.tokens .token').nth(1).click();
+  else if (await page.locator('.choices .btn').count()) await page.locator('.choices .btn').first().click();
+  else { await page.locator('.controls .btn').first().click(); answered++; }
+}
+await shot(page, '03-after-60');
+const statLine = await page.locator('.stream-stat').innerText();
+
+await page.getByRole('button', { name: '골라서', exact: true }).click();
+await shot(page, '04-pick');
+await page.getByRole('button', { name: /^bank/ }).click();
+await page.waitForSelector('.study-top');
+for (let i = 0; i < 40 && !(await page.locator('.hero-count').count()); i++) {
+  if (await page.locator('.choices .btn').count()) await page.locator('.choices .btn').first().click();
   else await page.locator('.controls .btn').first().click();
 }
-await page.waitForSelector('.study .hero-count');
-await shot(page, '03-result');
-await page.getByRole('button', { name: '닫기' }).click();
-await shot(page, '04-home-done');
+await shot(page, '05-topic-result');
+await page.getByRole('button', { name: '학습으로' }).click();
 await page.getByRole('button', { name: '문장', exact: true }).click();
-await shot(page, '05-sentences');
+await shot(page, '06-sentences');
 await page.getByRole('button', { name: '실수', exact: true }).click();
-await shot(page, '06-mistakes');
+await shot(page, '07-mistakes');
 
 const dump = await page.evaluate(() => window.__dump());
 const widest = await page.evaluate(() => document.documentElement.scrollWidth);
 
-// 3) 자유 연습과 어두운 화면
+// 3) 다음 날 어두운 화면: 어제 기록을 이어받는다
 page = await open('dark', { 'sessions/s035': sample, ...Object.fromEntries(Object.entries(dump).filter(([k]) => !k.startsWith('sessions/'))) });
-await page.waitForSelector('.hero');
-await shot(page, '07-home-dark');
-await page.getByRole('button', { name: /^관사/ }).click();
-await page.waitForSelector('.study-count');
-await shot(page, '08-hunt-dark');
-
-// 4) 순서 맞추기와 틀린 곳 탭하기만 남긴 상태
-const Core = require('../src/core.js');
-const allCards = Core.buildCards(Core.buildLibrary([{ id: 's035', data: sample }]), { articleActive: true });
-const seenState = {};
-for (const c of allCards) {
-  if (c.type === 'order_chunks' || c.type === 'find_error') continue;
-  const path = `state/${c.bucket}`;
-  seenState[path] = seenState[path] || { cards: {} };
-  seenState[path].cards[c.key] = { s: 3, d: '2099-01-01', c: 1, t: 1, l: '2026-11-01', x: 1 };
-}
-page = await open('light', { 'sessions/s035': sample, ...seenState });
-await page.waitForSelector('.hero');
-await page.getByRole('button', { name: '오늘 학습 시작' }).click();
-const late = [];
-for (let i = 0; i < 30 && !(await page.locator('.study .hero-count').count()); i++) {
-  if (await page.locator('.tokens .token:not([disabled])').count()) {
-    if (!late.includes('find')) { late.push('find'); await shot(page, '09-find'); }
-    await page.locator('.tokens .token').nth(1).click();
-    await shot(page, '09-find-feedback');
-  } else if (await page.locator('.placed').count() && await page.locator('.choices .btn').count()) {
-    if (!late.includes('order')) { late.push('order'); await shot(page, '10-order'); }
-    await page.locator('.choices .btn').first().click();
-    if (await page.locator('.choices .btn').count() === 1) await shot(page, '10-order-mid');
-  } else {
-    await page.locator('.controls .btn').first().click();
-  }
-}
-await shot(page, '11-late-result');
-const lateDump = await page.evaluate(() => window.__dump());
+await page.waitForSelector('.study .card');
+await shot(page, '08-dark');
 
 await browser.close();
 const day = Object.entries(dump).find(([k]) => k.startsWith('days/'));
 console.log(JSON.stringify({
-  cardKinds: [...seen], late, lateDay: Object.entries(lateDump).find(([k]) => k.startsWith('days/'))?.[1], steps, scrollWidth: widest,
-  docs: Object.keys(dump),
-  day: day && day[1],
-  stateSample: Object.entries(dump['state/t_bank']?.cards || {}).slice(0, 3),
-  ranks: dump['state/m_article']?.ranks || dump['state/m_tense']?.ranks || dump['state/m_preposition']?.ranks || null,
+  cardKinds: [...seen].sort(), reasons: [...reasons].sort(), answered, statLine, scrollWidth: widest,
+  docs: Object.keys(dump), day: day && day[1],
+  stateSample: Object.entries(dump['state/t_bank']?.cards || {}).slice(0, 2),
   errors,
 }, null, 1));

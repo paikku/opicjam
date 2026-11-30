@@ -5,9 +5,9 @@ const OpicCore = (() => {
   const MAX_STAGE = 5;
   const RANKS = ['1', '2', '3', 'watch', 'graduated'];
   const COMBO_ORDER = ['self_intro', 'description', 'routine', 'experience', 'comparison', 'reason', 'roleplay', 'advanced'];
-  const DEFAULTS = { total: 12, mistake: 3, mine: 5, fresh: 4, mistakeMax: 5, newCap: 8 };
+  const DAILY_GOAL = 12;
   const ARTICLE_OPTIONS = ['a', 'an', 'the', '(없음)'];
-  const TYPE_ORDER = { intro: 0, recall: 1, cloze_choice: 2, order_chunks: 3, pick_correct: 1, find_error: 2 };
+  const TYPE_ORDER = { intro: 0, build: 1, cloze_choice: 2, pick_correct: 1, find_error: 2 };
 
   // ---------- 작은 도구 ----------
   const arr = (v) => (Array.isArray(v) ? v : []);
@@ -159,22 +159,145 @@ const OpicCore = (() => {
     return { text: `${en.slice(0, i)}___${en.slice(i + chunk.length)}`, answer: en.slice(i, i + chunk.length) };
   }
 
-  function articleCloze(en, preferredBigrams) {
-    const re = /\b(a|an|the)\b(?=\s+([A-Za-z']+))/gi;
+  const PREP_TARGETS = ['in', 'on', 'at', 'for', 'with', 'from', 'by', 'about'];
+  const PREP_ALL = PREP_TARGETS.concat(['to', 'of', 'into', 'during']);
+
+  // 내 문장에서 관사·전치사 자리 하나를 빈칸으로 만든다. 실수 장부에 같은 표현이 있으면 그 자리를 먼저 쓴다.
+  const DETERMINERS = ['a', 'an', 'the', 'my', 'your', 'his', 'her', 'our', 'their', 'this', 'that', 'these', 'those', 'some'];
+
+  function grammarCloze(en, words, preferredBigrams, needDeterminer) {
+    const re = new RegExp(`\\b(${words.join('|')})\\b(?=\\s+([A-Za-z']+))`, 'gi');
     const hits = [];
     let m;
-    while ((m = re.exec(en))) hits.push({ index: m.index, word: m[1], bigram: `${m[1]} ${m[2]}`.toLowerCase() });
+    while ((m = re.exec(en))) {
+      const bigram = `${m[1]} ${m[2]}`.toLowerCase();
+      if (needDeterminer && !preferredBigrams.has(bigram) && !DETERMINERS.includes(m[2].toLowerCase())) continue;
+      hits.push({ index: m.index, word: m[1], bigram });
+    }
     if (!hits.length) return null;
-    const hit = hits.find((h) => preferredBigrams.has(h.bigram)) || hits[0];
+    const hit = hits.find((x) => preferredBigrams.has(x.bigram)) || hits[0];
     return {
       text: `${en.slice(0, hit.index)}___${en.slice(hit.index + hit.word.length)}`,
       answer: hit.word.toLowerCase(),
     };
   }
 
-  // opts.articleActive: 관사 실수가 1~2순위일 때만 문장마다 관사 빈칸 카드를 만든다 (4.2).
+  function bigramsOf(mistakes, categories, words) {
+    const out = new Set();
+    for (const m of mistakes) {
+      if (!categories.includes(m.category)) continue;
+      const re = new RegExp(`\\b(${words.join('|')})\\s+([A-Za-z']+)`, 'gi');
+      let hit;
+      while ((hit = re.exec(m.right))) out.add(`${hit[1]} ${hit[2]}`.toLowerCase());
+    }
+    return out;
+  }
+
+  // ---------- 문장 조립 카드 ----------
+  // 문장을 앞에서부터 덩어리로 자른다. order_split이 있으면 그대로, 없으면 chunks를 기준으로 나눈다.
+  function segmentSentence(s) {
+    if (s.orderSplit) return s.orderSplit.slice();
+    const words = s.en.split(' ');
+    const lower = words.map(stripTok);
+    const owner = new Array(words.length).fill(-1);
+    s.chunks
+      .map((c, i) => ({ i, w: c.text.split(' ').map(stripTok) }))
+      .sort((a, b) => b.w.length - a.w.length)
+      .forEach(({ i, w }) => {
+        for (let at = 0; at + w.length <= words.length; at++) {
+          if (w.every((x, j) => lower[at + j] === x && owner[at + j] < 0)) {
+            for (let j = 0; j < w.length; j++) owner[at + j] = i;
+            break;
+          }
+        }
+      });
+
+    let segs = [];
+    for (let i = 0; i < words.length;) {
+      let j = i;
+      while (j < words.length && owner[j] === owner[i]) j++;
+      const run = words.slice(i, j);
+      if (owner[i] >= 0 || run.length <= 3) segs.push({ w: run, chunk: owner[i] >= 0 });
+      else {
+        const parts = Math.ceil(run.length / 3);
+        const size = Math.ceil(run.length / parts);
+        for (let k = 0; k < run.length; k += size) segs.push({ w: run.slice(k, k + size), chunk: false });
+      }
+      i = j;
+    }
+    // 한 단어짜리 조각은 옆 덩어리에 붙인다.
+    for (let i = 0; i < segs.length && segs.length > 1; i++) {
+      if (segs[i].w.length > 1 || segs[i].chunk) continue;
+      if (i + 1 < segs.length) segs[i + 1].w = segs[i].w.concat(segs[i + 1].w);
+      else segs[i - 1].w = segs[i - 1].w.concat(segs[i].w);
+      segs.splice(i, 1);
+      i--;
+    }
+    while (segs.length > 6) {
+      let at = 0;
+      for (let i = 1; i < segs.length - 1; i++) {
+        if (segs[i].w.length + segs[i + 1].w.length < segs[at].w.length + segs[at + 1].w.length) at = i;
+      }
+      segs[at].w = segs[at].w.concat(segs[at + 1].w);
+      segs.splice(at + 1, 1);
+    }
+    if (segs.length === 1 && words.length > 1) {
+      const half = Math.ceil(words.length / 2);
+      segs = [{ w: words.slice(0, half) }, { w: words.slice(half) }];
+    }
+    return segs.map((x) => x.w.join(' '));
+  }
+
+  const capFirst = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+  const lowFirst = (t) => (/^I\b/.test(t) ? t : t.charAt(0).toLowerCase() + t.slice(1));
+
+  // 덩어리 하나를 '내가 자주 틀리는 모양'으로 바꾼 오답들. 뜻이 모호해지지 않는 변형만 쓴다.
+  function trapVariants(seg, nextWord, prepTraps) {
+    const w = seg.split(' ');
+    const out = [];
+    const rebuilt = (i, replacement) => {
+      const copy = w.slice();
+      const wasCap = /^[A-Z]/.test(copy[i]);
+      if (replacement == null) copy.splice(i, 1);
+      else copy[i] = wasCap ? capFirst(replacement) : replacement;
+      if (replacement == null && wasCap && copy[i]) copy[i] = capFirst(copy[i]);
+      return copy.join(' ');
+    };
+    for (let i = 0; i < w.length; i++) {
+      const t = stripTok(w[i]);
+      if (t !== w[i].toLowerCase()) continue; // 문장부호가 붙은 단어는 건드리지 않는다
+      const nxt = stripTok(i + 1 < w.length ? w[i + 1] : nextWord || '');
+      if (!nxt) continue;
+      if (t === 'a' || t === 'an') {
+        out.push({ text: rebuilt(i, null), tag: 'article' });
+        out.push({ text: rebuilt(i, t === 'a' ? 'an' : 'a'), tag: 'article' });
+      } else if (t === 'the' && !/s$/.test(nxt)) {
+        out.push({ text: rebuilt(i, null), tag: 'article' });
+      } else if (prepTraps.has(`${t} ${nxt}`)) {
+        out.push({ text: rebuilt(i, prepTraps.get(`${t} ${nxt}`)), tag: 'preposition' });
+      }
+    }
+    return out.filter((v) => v.text && v.text.toLowerCase() !== seg.toLowerCase());
+  }
+
+  // 전치사 실수 장부에서 "맞는 전치사 + 다음 단어" → "틀리게 썼던 전치사"를 뽑는다.
+  function prepTrapsOf(mistakes) {
+    const traps = new Map();
+    for (const m of mistakes) {
+      if (m.category !== 'preposition') continue;
+      const wrong = m.wrong.split(' ').map(stripTok);
+      const right = m.right.split(' ').map(stripTok);
+      if (wrong.length !== right.length) continue;
+      for (let i = 0; i + 1 < right.length; i++) {
+        if (wrong[i] !== right[i] && PREP_ALL.includes(wrong[i]) && PREP_ALL.includes(right[i])) traps.set(`${right[i]} ${right[i + 1]}`, wrong[i]);
+      }
+    }
+    return traps;
+  }
+
+  // opts.grammar: { article, preposition } — 그 실수가 1~2순위일 때만 내 문장마다 문법 빈칸 카드를 만든다 (4.2).
   function buildCards(lib, opts) {
-    const articleActive = !!(opts && opts.articleActive);
+    const grammar = (opts && opts.grammar) || {};
     const cards = [];
     const live = [...lib.sentences.values()].filter((s) => !s.archived);
 
@@ -187,12 +310,56 @@ const OpicCore = (() => {
     }
     const chunkPool = [...pool.values()];
 
-    const articleBigrams = new Set();
-    for (const m of lib.mistakes.values()) {
-      if (m.category !== 'article') continue;
-      const re = /\b(a|an|the)\s+([A-Za-z']+)/gi;
-      let hit;
-      while ((hit = re.exec(m.right))) articleBigrams.add(`${hit[1]} ${hit[2]}`.toLowerCase());
+    const mistakes = [...lib.mistakes.values()];
+    const articleBigrams = bigramsOf(mistakes, ['article'], ['a', 'an', 'the']);
+    const prepBigrams = bigramsOf(mistakes, ['preposition'], PREP_TARGETS);
+    const prepTraps = prepTrapsOf(mistakes);
+    const segsOf = new Map(live.map((x) => [x.id, segmentSentence(x)]));
+    const segPool = [];
+    for (const x of live) {
+      segsOf.get(x.id).forEach((text, at) => segPool.push({ text, lc: text.toLowerCase(), topic: x.topic, sentenceId: x.id, first: stripTok(text.split(' ')[0]), words: text.split(' ').length, at }));
+    }
+
+    // 조립 카드의 한 단계: 맞는 덩어리 + 오답 둘 (함정 변형 하나, 다른 덩어리 하나)
+    function buildSteps(x) {
+      const segs = segsOf.get(x.id);
+      return segs.map((answer, k) => {
+        const isLast = k === segs.length - 1;
+        const tail = (answer.match(/[.?!,]+$/) || [''])[0];
+        const shape = (t) => {
+          let v = t.replace(/[.?!,]+$/, '');
+          v = k === 0 ? capFirst(v) : lowFirst(v);
+          return v + tail;
+        };
+        const taken = new Set([answer.toLowerCase()]);
+        const picked = [];
+        const add = (text, tag) => {
+          const v = shape(text);
+          if (!v || taken.has(v.toLowerCase()) || picked.length >= 2) return;
+          taken.add(v.toLowerCase());
+          picked.push({ text: v, tag: tag || null });
+        };
+        const nextWord = isLast ? '' : segs[k + 1].split(' ')[0];
+        const traps = trapVariants(answer, nextWord, prepTraps)
+          .map((v) => ({ v, tie: hash(`${x.id}|${k}|${v.text}`) })).sort((a, b) => a.tie - b.tie);
+        if (traps.length) add(traps[0].v.text, traps[0].v.tag);
+
+        const answerFirst = stripTok(answer.split(' ')[0]);
+        const answerWords = answer.split(' ').length;
+        segPool
+          .filter((p) => p.lc !== answer.toLowerCase() && !(p.sentenceId === x.id && p.at < k))
+          .map((p) => ({
+            p,
+            score: (p.sentenceId === x.id ? 0 : p.first === answerFirst ? 1 : p.topic === x.topic ? 2 : 3) * 10 + Math.min(Math.abs(p.words - answerWords), 5),
+            tie: hash(`${x.id}|${k}|${p.lc}`),
+          }))
+          .sort((a, b) => a.score - b.score || a.tie - b.tie)
+          .slice(0, 6)
+          .forEach(({ p }) => add(p.text));
+        if (traps.length > 1) add(traps[1].v.text, traps[1].v.tag);
+        const given = k === 0 && segs.length >= 3 && !picked.some((o) => o.tag);
+        return { answer, options: picked, given };
+      }).filter((step) => step.options.length > 0 || segs.length === 1);
     }
 
     function push(source, suffix, type, deck, topic, bucket, payload, extra) {
@@ -212,7 +379,10 @@ const OpicCore = (() => {
     for (const s of live) {
       const bucket = `t_${keyOf(s.topic)}`;
       const base = { sentenceId: s.id, sourceId: s.id, comboType: s.comboType };
-      push(s, 'recall', 'recall', s.deck, s.topic, bucket, { ko: s.ko, en: s.en, note: s.note }, base);
+      const steps = buildSteps(s);
+      if (steps.length === segsOf.get(s.id).length) {
+        push(s, 'build', 'build', s.deck, s.topic, bucket, { ko: s.ko, en: s.en, note: s.note, steps }, base);
+      }
 
       s.chunks.forEach((c, i) => {
         const cz = clozeFromChunk(s.en, c.text);
@@ -232,17 +402,22 @@ const OpicCore = (() => {
           Object.assign({ reusable: c.reusable }, base));
       });
 
-      if (articleActive) {
-        const ac = articleCloze(s.en, articleBigrams);
+      if (grammar.article) {
+        const ac = grammarCloze(s.en, ['a', 'an', 'the'], articleBigrams);
         if (ac) {
           push(s, 'article', 'cloze_choice', s.deck, s.topic, bucket,
-            { text: ac.text, answer: ac.answer, options: ARTICLE_OPTIONS.slice(), ko: s.ko, en: s.en, note: s.note, article: true },
+            { text: ac.text, answer: ac.answer, options: ARTICLE_OPTIONS.slice(), fixedOrder: true, ko: s.ko, en: s.en, note: s.note, grammar: 'article' },
             base);
         }
       }
-
-      if (s.orderSplit) {
-        push(s, 'order', 'order_chunks', s.deck, s.topic, bucket, { parts: s.orderSplit.slice(), ko: s.ko, en: s.en, note: s.note }, base);
+      if (grammar.preposition) {
+        const pc = grammarCloze(s.en, PREP_TARGETS, prepBigrams, true);
+        if (pc) {
+          const options = ['in', 'on', 'at'].includes(pc.answer) ? ['in', 'on', 'at'] : ['in', 'on', 'at', pc.answer];
+          push(s, 'prep', 'cloze_choice', s.deck, s.topic, bucket,
+            { text: pc.text, answer: pc.answer, options, fixedOrder: true, ko: s.ko, en: s.en, note: s.note, grammar: 'preposition' },
+            base);
+        }
       }
     }
 
@@ -275,7 +450,8 @@ const OpicCore = (() => {
 
   // ---------- 간격 복습 (5.2) ----------
   // 카드 상태: { s: 단계 0~5, d: 다음 복습일|null, c: 연속 정답(서로 다른 날), t: 누적 정답,
-  //             l: 마지막으로 푼 날, g: 졸업(실수 덱), m: 내 구문으로 이동(새 테마 덱), x: 표현 익히기 봄 }
+  //             l: 마지막으로 푼 날, w: 누적 오답, lw: 마지막으로 틀린 날,
+  //             g: 졸업(실수 덱), m: 내 구문으로 이동(새 테마 덱), x: 표현 익히기 봄 }
   const isSeen = (st) => !!st && (st.d != null || st.x === 1);
   const isDue = (st, today) => !!st && st.d != null && st.d <= today && st.g !== 1;
   const deckOf = (card, st) => (card.deck === 'new' && st && st.m === 1 ? 'mine' : card.deck);
@@ -286,7 +462,7 @@ const OpicCore = (() => {
   }
 
   // result: known | correct | unsure | unknown | wrong | seen
-  // mode 'free'(자유 연습): 아직 복습일이 안 된 카드는 맞혀도 단계가 안 오른다. 틀리면 언제나 반영된다.
+  // mode 'free': 아직 복습일이 안 된 카드는 맞혀도 단계가 안 오른다(미리 연습). 틀리면 언제나 반영된다.
   function applyAnswer(card, st, result, today, mode) {
     const prev = st || { s: 0, d: null, c: 0, t: 0, l: null };
     if (card.type === 'intro') {
@@ -315,6 +491,8 @@ const OpicCore = (() => {
       next.d = addDays(today, 1);
       next.c = 0;
       next.g = 0;
+      next.w = (prev.w || 0) + 1;
+      next.lw = today;
       return { state: next, correct: false, changed: true };
     }
     next.d = addDays(today, 1); // 헷갈림: 단계 유지, 내일 다시
@@ -351,94 +529,91 @@ const OpicCore = (() => {
     return { r, since: today, w };
   }
 
-  // ---------- 세션 구성 (5.1) ----------
-  // ctx: { today, states: Map(key→상태), rankOf: (mistakeId)→순위, newToday: 오늘 이미 연 새 카드 수, settings }
-  function composeSession(cards, ctx) {
-    const cfg = Object.assign({}, DEFAULTS, ctx.settings);
-    const today = ctx.today;
-    const st = (c) => ctx.states.get(c.key);
-    const rankIdx = (c) => Math.max(0, RANKS.indexOf(ctx.rankOf(c.mistakeId)));
+  // ---------- 끝없는 출제 ----------
+  // 다섯 장마다 실수 2 · 내 구문 2 · 새 테마 1 의 비율로 낸다. 해당 덱에 낼 것이 없으면 다른 덱에서 채운다.
+  const SLOTS = ['mistake', 'mine', 'mistake', 'new', 'mine'];
+  const RANK_BONUS = [6, 4, 2, 1, 0];
 
-    const pools = { mistake: [], mine: [], new: [] };
-    for (const c of cards) {
-      const s = st(c);
-      if (s && s.g === 1) continue;
-      if (c.type === 'intro' && s && s.x === 1) continue;
-      if (c.deck === 'mistake' && ctx.rankOf(c.mistakeId) === 'graduated') continue;
-      const due = isDue(s, today);
-      if (!due && isSeen(s)) continue;
-      pools[deckOf(c, s)].push({ c, due, dueDate: due ? s.d : '9999' });
-    }
-    const typeOrd = (c) => TYPE_ORDER[c.type] || 0;
-    const byDueThenOrder = (a, b) =>
-      (a.due === b.due ? 0 : a.due ? -1 : 1) || (a.dueDate < b.dueDate ? -1 : a.dueDate > b.dueDate ? 1 : 0) ||
-      typeOrd(a.c) - typeOrd(b.c) || a.c.order - b.c.order;
-    pools.mistake.sort((a, b) => rankIdx(a.c) - rankIdx(b.c) || byDueThenOrder(a, b));
-    pools.mine.sort(byDueThenOrder);
-    // 새 테마는 들어온 순서(표현 → 그 표현이 든 문장)를 지킨다.
-    pools.new.sort((a, b) => (a.due === b.due ? 0 : a.due ? -1 : 1) || a.c.order - b.c.order || typeOrd(a.c) - typeOrd(b.c));
-
-    const quota = { mistake: cfg.mistake, mine: cfg.mine, new: cfg.fresh };
-    const rank1Backlog = pools.mistake.filter((x) => ctx.rankOf(x.c.mistakeId) === '1').length;
-    if (rank1Backlog >= 5) {
-      const extra = Math.min(cfg.mistakeMax, rank1Backlog) - quota.mistake;
-      if (extra > 0) {
-        quota.mistake += extra;
-        quota.mine = Math.max(0, quota.mine - extra);
-      }
-    }
-
-    let freshLeft = Math.max(0, cfg.newCap - (ctx.newToday || 0));
-    const usedSource = new Set();
-    const picked = { mistake: [], mine: [], new: [] };
-    const cursor = { mistake: 0, mine: 0, new: 0 };
-
-    function take(deck, n) {
-      const pool = pools[deck];
-      while (n > 0 && cursor[deck] < pool.length) {
-        const { c, due } = pool[cursor[deck]++];
-        if (usedSource.has(c.sourceId)) continue; // 한 세션에 같은 문장·실수의 카드는 한 장만
-        const fresh = !due && c.type !== 'intro';
-        if (fresh) {
-          if (freshLeft <= 0) continue;
-          freshLeft--;
-        }
-        usedSource.add(c.sourceId);
-        picked[deck].push(c);
-        n--;
-      }
-    }
-
-    for (const deck of ['mistake', 'new', 'mine']) take(deck, quota[deck]);
-    for (const deck of ['mine', 'mistake', 'new']) {
-      const short = cfg.total - (picked.mistake.length + picked.mine.length + picked.new.length);
-      if (short > 0) take(deck, short);
-    }
-    return interleave([picked.new, picked.mine, picked.mistake], [true, false, false]);
+  function streamGroup(card, st) {
+    if (card.deck === 'mistake' || (card.payload && card.payload.grammar)) return 'mistake';
+    return deckOf(card, st);
   }
 
-  // 같은 주제가 연달아 나오지 않게 섞는다. keepOrder[i]가 참인 덱(새 테마)은 안의 순서를 지킨다.
-  function interleave(lists, keepOrder) {
-    const queues = lists.map((l, i) => ({ items: l.slice(), ordered: !keepOrder || !!keepOrder[i] }));
-    const out = [];
-    let last = null;
-    for (;;) {
-      const live = queues.filter((q) => q.items.length).sort((a, b) => b.items.length - a.items.length);
-      if (!live.length) break;
-      let choice = null;
-      for (const q of live) {
-        const at = q.ordered ? (q.items[0].topic !== last ? 0 : -1) : q.items.findIndex((c) => c.topic !== last);
-        if (at >= 0) {
-          choice = { q, at };
-          break;
-        }
+  // ctx: { today, states, rankOf(mistakeId), categoryRank(category), n: 이번에 낸 장수,
+  //        recent: 최근에 낸 sourceId들, reask: [{ id, at }], shown: Map(카드 id → 이번에 낸 횟수),
+  //        lastTopic, linked: 1~2순위 실수와 엮인 문장 id Set, rand }
+  // 돌려주는 값: { card, reason: 'again' | 'due' | 'fresh' | 'ahead' } 또는 카드가 하나도 없으면 null
+  function pickNext(cards, ctx) {
+    const today = ctx.today;
+    const n = ctx.n || 0;
+    const rand = ctx.rand || Math.random;
+    const states = ctx.states;
+    const byId = new Map(cards.map((c) => [c.id, c]));
+
+    // 1) 방금 틀린 카드는 몇 장 뒤에 다시 낸다.
+    const again = arr(ctx.reask).filter((r) => r.at <= n && byId.has(r.id)).sort((a, b) => a.at - b.at)[0];
+    if (again) return { card: byId.get(again.id), reason: 'again' };
+
+    const sourceCount = new Set(cards.map((c) => c.sourceId)).size;
+    const span = Math.min(6, Math.floor(sourceCount / 2));
+    const recent = new Set(span ? arr(ctx.recent).slice(-span) : []);
+    const waiting = new Set(arr(ctx.reask).map((r) => r.id));
+    const linked = ctx.linked || new Set();
+    const shown = ctx.shown || new Map();
+    const weekAgo = addDays(today, -7);
+    const rankIdxOf = (c) => {
+      const r = c.mistakeId ? ctx.rankOf(c.mistakeId) : ctx.categoryRank ? ctx.categoryRank(c.payload.grammar) : 'watch';
+      return Math.max(0, RANKS.indexOf(r));
+    };
+
+    const groups = { mistake: [], mine: [], new: [] };
+    for (const c of cards) {
+      if (recent.has(c.sourceId) || waiting.has(c.id)) continue;
+      const st = states.get(c.key);
+      if (st && st.g === 1) continue;
+      const group = streamGroup(c, st);
+      const rIdx = group === 'mistake' ? rankIdxOf(c) : 0;
+      if (c.deck === 'mistake' && rIdx === RANKS.indexOf('graduated')) continue;
+
+      let tier;
+      let sort;
+      if (isDue(st, today)) {
+        tier = 0; // 복습일이 된 카드: 순위 높은 실수, 오래 밀린 것부터
+        sort = rIdx * 1e9 + Number(st.d.replace(/-/g, ''));
+      } else if (!isSeen(st)) {
+        // 새 테마 문장은 조립 카드를 먼저 만난 뒤에 다른 유형이 나온다.
+        if (c.deck === 'new' && c.type !== 'intro' && c.type !== 'build' && !isSeen(states.get(keyOf(`${c.sentenceId}#build`)))) continue;
+        tier = 1; // 처음 보는 카드
+        sort = c.deck === 'new'
+          ? c.order * 10 + (TYPE_ORDER[c.type] || 0)
+          : rIdx * 1e10 + (linked.has(c.sentenceId) ? 0 : 5e9) + (hash(c.id + today) % 4e9);
+      } else {
+        if (c.type === 'intro') continue;
+        tier = 2; // 미리 연습: 약한 카드부터. 이번에 이미 낸 카드는 뒤로 민다.
+        const weakness = (st.w || 0) * 2 + (MAX_STAGE - (st.s || 0)) + (st.lw && st.lw >= weekAgo ? 4 : 0) + RANK_BONUS[rIdx] * (group === 'mistake' ? 1 : 0);
+        sort = (shown.get(c.id) || 0) * 100 - weakness - rand() * 2;
       }
-      if (!choice) choice = { q: live[0], at: 0 };
-      const c = choice.q.items.splice(choice.at, 1)[0];
-      out.push(c);
-      last = c.topic;
+      groups[group].push({ c, tier, sort });
     }
-    return out;
+
+    const want = SLOTS[n % SLOTS.length];
+    for (const g of [want, 'mistake', 'mine', 'new']) {
+      const list = groups[g];
+      if (!list.length) continue;
+      list.sort((a, b) => a.tier - b.tier || a.sort - b.sort);
+      const best = list[0];
+      const other = list.slice(0, 6).find((x) => x.tier === best.tier && x.c.topic !== ctx.lastTopic);
+      const pick = best.c.topic === ctx.lastTopic && other ? other : best;
+      return { card: pick.c, reason: ['due', 'fresh', 'ahead'][pick.tier] };
+    }
+
+    // 카드가 아주 적어서 전부 '방금 낸 것'일 때: 직전 카드만 피해서 아무거나.
+    const last = arr(ctx.recent).slice(-1)[0];
+    const rest = cards.filter((c) => !(c.type === 'intro' && isSeen(states.get(c.key))));
+    if (!rest.length) return null;
+    const notLast = rest.filter((c) => c.sourceId !== last);
+    const pool = notLast.length ? notLast : rest;
+    return { card: pool[Math.floor(rand() * pool.length)], reason: 'ahead' };
   }
 
   // ---------- 자유 연습 ----------
@@ -447,13 +622,13 @@ const OpicCore = (() => {
       const i = COMBO_ORDER.indexOf(c.comboType);
       return i < 0 ? COMBO_ORDER.length : i;
     };
-    return cards.filter((c) => c.type === 'recall' && c.topic === topic).sort((a, b) => ord(a) - ord(b) || a.order - b.order);
+    return cards.filter((c) => c.type === 'build' && c.topic === topic).sort((a, b) => ord(a) - ord(b) || a.order - b.order);
   }
 
   function huntCards(cards, category) {
     const articleFamily = category === 'article' || category === 'article_extra';
     return cards.filter((c) =>
-      (c.deck === 'mistake' && c.category === category) || (articleFamily && c.payload && c.payload.article === true));
+      (c.deck === 'mistake' && c.category === category) || (c.payload && c.payload.grammar === (articleFamily ? 'article' : category)));
   }
 
   function shuffle(list, rand) {
@@ -485,12 +660,12 @@ const OpicCore = (() => {
   }
 
   return {
-    INTERVALS, MAX_STAGE, RANKS, COMBO_ORDER, DEFAULTS,
+    INTERVALS, MAX_STAGE, RANKS, COMBO_ORDER, DAILY_GOAL,
     keyOf, addDays, localDate, norm, stripTok,
-    validateFile, buildLibrary, buildCards,
+    validateFile, buildLibrary, buildCards, segmentSentence, trapVariants,
     isSeen, isDue, deckOf, intervalFor, applyAnswer,
     effectiveRank, rankAfterWrong, demote,
-    composeSession, interleave, topicRun, huntCards, shuffle,
+    pickNext, streamGroup, topicRun, huntCards, shuffle,
     streak, dueCount,
   };
 })();
